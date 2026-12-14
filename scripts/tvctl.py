@@ -13,6 +13,7 @@ import subprocess
 import sys
 import urllib.parse
 import uuid
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT / ".private"
@@ -22,13 +23,16 @@ def save_private(name, value):
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     os.chmod(PRIVATE, 0o700)
     path = PRIVATE / name
-    temp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(value, f, indent=2)
-        f.write("\n")
-    os.replace(temp, path)
-    os.chmod(path, 0o600)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            json.dump(value, output, indent=2)
+            output.write('\n')
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def read_private(name):

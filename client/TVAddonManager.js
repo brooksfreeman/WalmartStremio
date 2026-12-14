@@ -1,10 +1,16 @@
 const React = require('react');
 const { useCore } = require('stremio/core');
 const { useProfile } = require('stremio/common');
+const syncAddons = require('./TVAddonSync');
 const { useLocation } = require('react-router');
 
 function TVAddonSession({ requestNonce }) {
     const core = useCore();
+    const lifetime = React.useRef(new AbortController());
+    React.useEffect(() => {
+        const controller = lifetime.current;
+        return () => controller.abort();
+    }, []);
     const profile = useProfile();
     const nonce = React.useRef(requestNonce);
     const started = React.useRef(false);
@@ -12,7 +18,7 @@ function TVAddonSession({ requestNonce }) {
     const reported = React.useRef(false);
     const [ready, setReady] = React.useState(false);
     const [message, setMessage] = React.useState('Updating add-ons from your PC…');
-    const post = (path, data) => fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+    const post = (path, data) => fetch(path, {method:'POST', signal:lifetime.current.signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
     React.useEffect(() => {
         if (!nonce.current || started.current) return;
         started.current = true;
@@ -23,6 +29,7 @@ function TVAddonSession({ requestNonce }) {
             // Save the exact current descriptors privately before any change.
             const backup = await post('/addon-manager/backup', {nonce:nonce.current, addons:profile.addons});
             if (!backup.ok) throw new Error();
+            if (lifetime.current.signal.aborted) return;
             if (request.current.operation !== 'list') {
                 await core.transport.dispatch({action:'Ctx', args:{
                     action:request.current.operation === 'install' ? 'InstallAddon' : 'UninstallAddon',
@@ -38,7 +45,10 @@ function TVAddonSession({ requestNonce }) {
         if (request.current.operation === 'install' && !found) return;
         if (request.current.operation === 'remove' && found) return;
         reported.current = true;
-        post('/addon-manager/report', {nonce:nonce.current, addons:profile.addons, error:null})
+        syncAddons(core).then(() => {
+            if (lifetime.current.signal.aborted) throw new Error();
+            return post('/addon-manager/report', {nonce:nonce.current, addons:profile.addons, error:null});
+        })
             .then(r => {if (!r.ok) throw new Error(); setMessage('Add-ons updated. You can return to browsing.'); setTimeout(() => setMessage(''), 4000);})
             .catch(() => setMessage('Could not confirm the result to your PC.'));
     }, [ready, profile.addons]);
@@ -47,9 +57,25 @@ function TVAddonSession({ requestNonce }) {
 }
 
 function TVAddonManager() {
+    const core = useCore();
+    const profile = useProfile();
+    const [initialized, setInitialized] = React.useState(false);
+    React.useEffect(() => {
+        let active = true;
+        let retry;
+        function update() {
+            syncAddons(core).then(() => {
+                if (active) setInitialized(true);
+            }).catch(() => {
+                if (active) retry = setTimeout(update, 5000);
+            });
+        }
+        update();
+        return () => { active = false; clearTimeout(retry); };
+    }, [core, profile.addons, profile.auth]);
     const route = useLocation();
     const nonce = new URLSearchParams(route.search).get('manageLocalAddons');
-    return nonce ? <TVAddonSession key={nonce} requestNonce={nonce} /> : null;
+    return nonce && initialized ? <TVAddonSession key={nonce} requestNonce={nonce} /> : null;
 }
 
 module.exports = TVAddonManager;

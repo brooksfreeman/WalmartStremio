@@ -94,8 +94,9 @@ All three service units are enabled and retry on failure while the network start
 User lingering is enabled. Host/engine health checks passed during validation. The owner explicitly left
 hosting stopped after November3 control testing; Start / repair restarts it. Wi-Fi
 autoconnect/system availability checked. A full PC reboot was not performed.
-Use **Network** for TV DHCP address changes. A PC address change still requires
-updating prepared units, allowlists and the TV's saved streaming-server preference.
+Use **Network → Auto-detect PC server address** after the computer’s address changes.
+For a TV address change, use **Network → Save TV IP address**. Reopen Stremio
+on the TV and accept its updated streaming-server address if prompted.
 
 Automatic sleep is disabled in the installed Xfce power manager and GNOME settings.
 A separate enabled user service, vizio-stremio-awake.service, holds an actual

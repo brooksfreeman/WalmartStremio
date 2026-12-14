@@ -1,0 +1,13 @@
+--- hlsConfig.js
++++ hlsConfig.js
+@@ -18,8 +18,8 @@
+             maxLoadTimeMs: 120000,
+             timeoutRetry: {
+                 maxNumRetry: 20,
+-                retryDelayMs: 0,
+-                maxRetryDelayMs: 15
++                retryDelayMs: 500,
++                maxRetryDelayMs: 8000
+             },
+             errorRetry: {
+                 maxNumRetry: 6,

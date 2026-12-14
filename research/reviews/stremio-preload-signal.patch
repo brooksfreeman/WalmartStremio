@@ -1,0 +1,10 @@
+--- withStreamingServer.js
++++ withStreamingServer.js
+@@ -233,6 +233,7 @@
+                         command('unload');
+                         video.dispatch({ type: 'command', commandName: 'unload' });
+                         loadArgs = commandArgs;
++                        var preloadSignal = (tvPreloadController = new AbortController()).signal;
+                         onPropChanged('stream');
+                         convertStream(commandArgs.streamingServerURL, commandArgs.stream, commandArgs.seriesInfo, commandArgs.streamingServerSettings)
+                             .then(function(result) {

@@ -1,0 +1,28 @@
+{
+  "network_namespace_isolated": true,
+  "external_network_available": false,
+  "synthetic_fixture_only": true,
+  "results": [
+    {
+      "variant": "original",
+      "dht_requests": 1,
+      "fixture_get_peers_queries": 1,
+      "range_bytes_received": 0,
+      "elapsed_seconds": 39.05,
+      "access_guard_denied_other_loopback": true,
+      "frontend_cors_preserved": true,
+      "sample_cleanup_verified": true
+    },
+    {
+      "variant": "corrected",
+      "dht_requests": 2,
+      "fixture_get_peers_queries": 2,
+      "range_bytes_received": 65536,
+      "elapsed_seconds": 31.61,
+      "access_guard_denied_other_loopback": true,
+      "frontend_cors_preserved": true,
+      "sample_cleanup_verified": true,
+      "pc_preload_bytes_verified": 104857
+    }
+  ]
+}

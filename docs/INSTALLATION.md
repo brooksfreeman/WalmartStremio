@@ -206,11 +206,7 @@ git -C .private/stremio-tv-src checkout --detach c34935cc36e28c00ec15f066c38bbc6
   cd .private/stremio-tv-src
   npx --yes pnpm@11.8.0 install --frozen-lockfile --ignore-scripts
 )
-python3 scripts/prepare_stremio_tv.py
-(
-  cd .private/stremio-tv-src
-  npx --yes pnpm@11.8.0 run build
-)
+python3 scripts/build_frontend.py
 ```
 
 Do not switch to an arbitrary newer upstream commit: the preparation script
@@ -258,7 +254,8 @@ engine is ready.
 
 ## 6. Open Stremio and accept your server address
 
-Configure and open the TV's streaming-server settings:
+On first launch, the guest TV app selects the PC hosting the page as its streaming
+server. To check the address or select it manually, open the server settings:
 
 ```bash
 python3 scripts/open_stremio.py --bind "$TVLAB_PC_IP" --screen server
@@ -366,6 +363,12 @@ In **Add-ons**, paste a provider's `stremio://…` install link or an HTTP(S)
 manifest URL, then choose **Install add-on**. Use **Refresh from TV** to fetch
 the current list. Click **Delete** beside an add-on to uninstall it, then confirm. Protected built-ins cannot be deleted.
 Configured links are masked because they can contain personal tokens.
+
+For the TV’s guest profile, the PC keeps a private copy of the configured
+add-ons. After a PC address change, open Stremio normally. The TV restores
+missing add-ons from that copy and remembers intentional removals. Keep the
+`.private/` directory when moving the server to another computer. Signed-in
+Stremio profiles continue to use their account’s add-on settings.
 
 These operations open the TV's add-ons screen and leave current playback.
 The TV must be on and paired. Installation/removal is reported successful only
@@ -482,11 +485,16 @@ For a TV address change, use **Network → Save TV IP address** in the desktop a
 A replacement TV requires its own deliberate certificate recording and PIN pairing;
 this setting only accepts the already-paired TV.
 
-For a PC address change, stop the three hosting services. Set `TVLAB_PC_IP` to the
-new PC address, then rerun engine `prepare`, service installation and `daemon-reload`. Start the
-services and accept the new streaming-server address on the TV. Both the engine
-allowlist/CORS origin and generated service binding must match. Never silently
-reuse another TV's credential or certificate.
+For a PC address change, open **Network → Auto-detect PC server address** in
+Stremio TV. The panel shows the configured IPv4 address and detects the one
+your computer uses to reach the saved TV address. If it changes, the panel
+updates the page host, streaming engine and shortcut together. Running services
+restart briefly. A stopped server stays stopped. Reopen Stremio on the TV and
+accept the new streaming-server address if prompted.
+
+To check the computer’s address yourself on Linux, run `ip route get TV_IP`,
+replacing `TV_IP` with the TV address shown in the panel. The number after
+`src` is the computer’s IPv4 address on that connection.
 
 ## Updates and removal
 
@@ -495,7 +503,7 @@ Check `git status` first: setup generates local service files and may regenerate
 patch reports. Preserve those changes before pulling updates; do not discard
 files blindly or force an update over your configuration.
 That backup contains secrets: keep it out of GitHub. Stop hosting, review the
-source changes, rerun frontend preparation/build, and restart. Reopen the TV app
+source changes, run `python3 scripts/build_frontend.py`, and restart. Reopen the TV app
 to load changed JavaScript. Reprepare the engine only if its adaptation or
 addresses changed. Moving the project requires regenerating service files and
 the desktop shortcut.

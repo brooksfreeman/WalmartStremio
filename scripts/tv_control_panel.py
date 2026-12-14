@@ -19,7 +19,7 @@ import tvctl
 import addon_manager
 import tv_network
 import playback_preferences
-from server_bandwidth import Sampler
+from server_bandwidth import DownloadRates, Sampler
 
 UNITS = {name: f'vizio-stremio-{name}.service' for name in ('lab', 'engine', 'watch')}
 
@@ -71,11 +71,26 @@ class Backend:
         change = tv_network.Change(value, self.bind())
         if change.ip == change.tv['ip']:
             return
+        self.apply_address_change(change)
+
+    def detect_pc_address(self):
+        tv_ip = tvctl.read_private('tv.json')['ip']
+        new = tv_network.pc_address_for_tv(tv_ip)
+        old = self.bind()
+        if new == old:
+            return f'The server already uses this computer’s address ({new}).'
+        change = tv_network.PCChange(old, new, tv_ip, UNITS.values())
+        self.apply_address_change(change, reload_units=True)
+        return f'PC server address updated to {new}.'
+
+    def apply_address_change(self, change, reload_units=False):
         change.backup()
         running = [n for n in UNITS if self.service('is-active', n, check=False).stdout.strip()
                    in ('active', 'activating', 'reloading')]
 
         def resume():
+            if reload_units:
+                self.command('systemctl', '--user', 'daemon-reload')
             hosts = [n for n in ('lab', 'engine') if n in running]
             if hosts:
                 self.service('start', *hosts)
@@ -191,7 +206,9 @@ def desktop(screenshot=None, tab='overview'):
             self.pool = ThreadPoolExecutor(max_workers=1)
             self.metric_pool = ThreadPoolExecutor(max_workers=1)
             self.sampler = Sampler()
+            self.download_sampler = DownloadRates()
             self.samples = deque(maxlen=121)
+            self.download_samples = deque(maxlen=121)
             self.metric_busy = False
             self.busy = False
             self.updating = False
@@ -261,6 +278,8 @@ def desktop(screenshot=None, tab='overview'):
                 list.addons { background: #211d2d; color: #f5f2ff; }
                 list.addons row { padding: 0; border-bottom: 1px solid #393247; }
                 scrollbar trough { background: #14121d; }
+                button.poster-card { background: #211d2d; border-color: #393247; padding: 5px; }
+                button.poster-card:hover, button.poster-card:focus { background: #30263c; border-color: #b79acb; }
                 button { background: #342d45; color: #f5f2ff; border: 1px solid #51445f; border-radius: 8px; padding: 9px 12px; box-shadow: none; text-shadow: none; }
                 button:hover { background: #49395e; }
                 button.primary { background: #7950d7; border-color: #a782f3; }
@@ -302,12 +321,12 @@ def desktop(screenshot=None, tab='overview'):
             self.message = self.label('Closing this window does not change server status.', 'muted')
             server.pack_start(self.message, False, False, 0)
             bandwidth = self.card()
-            bandwidth.pack_start(self.label('Server bandwidth', 'section'), False, False, 0)
+            bandwidth.pack_start(self.label('Playback server bandwidth', 'section'), False, False, 0)
             self.rates = self.label('Receive —   ·   Send —', 'section')
             bandwidth.pack_start(self.rates, False, False, 0)
             self.graph = Gtk.DrawingArea()
             self.graph.set_size_request(540, 130)
-            self.graph.connect('draw', self.draw_bandwidth)
+            self.graph.connect('draw', self.draw_bandwidth, self.samples)
             bandwidth.pack_start(self.graph, False, False, 0)
             bandwidth.pack_start(self.label('Green: receive · Purple: send · Last 2 minutes', 'muted'), False, False, 0)
             scope = self.label('Estimated server TCP traffic. Other apps and UDP are excluded.', 'muted')
@@ -326,9 +345,20 @@ def desktop(screenshot=None, tab='overview'):
             playback.pack_start(self.label('On uses your Stremio subtitle language, or English if none is set. Subtitles must be available for the video.', 'muted'), False, False, 0)
             self.build_addons(tabs)
             self.build_network(tabs)
+            import drive_library_panel
+            drive_library_panel.build(self, tabs, Gtk, GLib)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=20)
+            tabs.append_page(page, Gtk.Label(label='Download bandwidth'))
+            self.download_rates = self.label('Checking local downloads…', 'section')
+            page.pack_start(self.download_rates, False, False, 0)
+            self.download_graph = Gtk.DrawingArea()
+            self.download_graph.set_size_request(540, 160)
+            self.download_graph.connect('draw', self.draw_bandwidth, self.download_samples)
+            page.pack_start(self.download_graph, True, True, 0)
+            page.pack_start(self.label('DownloadLocal torrents · Green for downloads, purple for uploads · Last 2 minutes', 'muted'), False, False, 0)
             self.window.show_all()
             if tab != 'overview':
-                tabs.set_current_page({'addons': 1, 'network': 2}[tab])
+                tabs.set_current_page({'addons': 1, 'network': 2, 'downloads': 3, 'download-bandwidth': 4}[tab])
             self.refresh()
             GLib.timeout_add_seconds(5, self.refresh)
             self.poll_bandwidth()
@@ -348,6 +378,16 @@ def desktop(screenshot=None, tab='overview'):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=20)
             scroll.add(box)
             tabs.append_page(scroll, Gtk.Label(label='Network'))
+            box.pack_start(self.label('PC server address', 'section'), False, False, 0)
+            self.pc_address = self.label('Reading server address…', 'muted')
+            box.pack_start(self.pc_address, False, False, 0)
+            box.pack_start(self.label('If the server needs attention after a network change, use Auto-detect. It finds the IPv4 address this computer uses to reach the saved TV address. A change briefly restarts running services.', 'muted'), False, False, 0)
+            detect = Gtk.Button(label='Auto-detect PC server address')
+            detect.connect('clicked', lambda _: self.perform(self.backend.detect_pc_address, network='pc'))
+            self.controls.append(detect)
+            box.pack_start(detect, False, False, 0)
+            self.pc_message = self.label('To check it yourself, open your computer’s network connection details and look for IPv4 Address.', 'muted')
+            box.pack_start(self.pc_message, False, False, 0)
             box.pack_start(self.label('TV IP address', 'section'), False, False, 0)
             box.pack_start(self.label('If your router gives the TV a new address, find it in the TV’s network settings and enter it here. Keep the TV on.', 'muted'), False, False, 0)
             self.saved_address = self.label('Reading saved address…', 'muted')
@@ -378,8 +418,6 @@ def desktop(screenshot=None, tab='overview'):
             box.pack_start(self.label('Saving briefly restarts any running hosting services and can interrupt playback. A stopped server stays stopped. Your WatchFree and startup preferences are kept.', 'muted'), False, False, 0)
             self.network_message = self.label('The app checks that the address belongs to your paired TV before saving.', 'muted')
             box.pack_start(self.network_message, False, False, 0)
-            self.pc_address = self.label('', 'muted')
-            box.pack_start(self.pc_address, False, False, 0)
             self.address_loaded = False
 
         def address_key(self, entry, event, index):
@@ -492,11 +530,20 @@ def desktop(screenshot=None, tab='overview'):
                 self.metric_busy = True
                 def work():
                     result = self.sampler.sample()
-                    GLib.idle_add(self.bandwidth_received, result)
+                    GLib.idle_add(self.bandwidth_received, result, self.download_sampler.sample())
                 self.metric_pool.submit(work)
             return True
 
-        def bandwidth_received(self, result):
+        def bandwidth_received(self, result, download):
+            if download is None:
+                self.download_rates.set_text('DownloadLocal · Transfer speed unavailable')
+            else:
+                down, up = download
+                self.download_rates.set_text(f'DownloadLocal · Download {down * 8 / 1e6:.2f} Mb/s   ·   Upload {up * 8 / 1e6:.2f} Mb/s')
+            self.download_samples.append({'time': result['time'], 'available': download is not None,
+                                          'receive_bps': download[0] if download else None,
+                                          'send_bps': download[1] if download else None})
+            self.download_graph.queue_draw()
             self.metric_busy = False
             self.samples.append(result)
             if result['available']:
@@ -506,11 +553,11 @@ def desktop(screenshot=None, tab='overview'):
             self.graph.queue_draw()
             return False
 
-        def draw_bandwidth(self, widget, cr):
+        def draw_bandwidth(self, widget, cr, history):
             width, height = widget.get_allocated_width(), widget.get_allocated_height()
             left, top, right, bottom = 65, 10, width - 12, height - 24
-            now = self.samples[-1]['time'] if self.samples else time.monotonic()
-            samples = [s for s in self.samples if s['time'] >= now - 120]
+            now = history[-1]['time'] if history else time.monotonic()
+            samples = [s for s in history if s['time'] >= now - 120]
             values = [s[k] * 8 / 1e6 for s in samples if s['available'] for k in ('receive_bps', 'send_bps')]
             raw = max([1.0] + values) * 1.1
             magnitude = 10 ** math.floor(math.log10(raw))
@@ -548,7 +595,9 @@ def desktop(screenshot=None, tab='overview'):
             self.message.set_text('Updating…')
             if addon:
                 self.addon_message.set_text('Waiting for confirmation from Stremio on the TV…')
-            if network:
+            if network == 'pc':
+                self.pc_message.set_text('Checking this computer’s network address…')
+            elif network:
                 self.network_message.set_text('Checking the TV and updating its address…')
             for control in self.controls:
                 control.set_sensitive(False)
@@ -578,7 +627,9 @@ def desktop(screenshot=None, tab='overview'):
             self.message.set_text(error or message or 'Updated. Closing this window keeps your settings.')
             if self.addon_action:
                 self.addon_message.set_text(error or 'Confirmed by Stremio. The list is the last verified TV snapshot.')
-            if self.network_action:
+            if self.network_action == 'pc':
+                self.pc_message.set_text(error or message)
+            elif self.network_action:
                 self.network_message.set_text(error or 'TV address verified and saved. You can use WatchFree or Force launch Stremio on TV.')
                 if not error and result:
                     self.set_tv_address(result['tv_ip'])
@@ -588,7 +639,7 @@ def desktop(screenshot=None, tab='overview'):
 
         def display(self, result):
             self.saved_address.set_text('Saved TV address: ' + result['tv_ip'])
-            self.pc_address.set_text('PC server address: ' + result['pc_ip'] + '\nThis setting changes the TV address. PC address changes still require server setup.')
+            self.pc_address.set_text('Configured IPv4 address: ' + result['pc_ip'])
             if not self.address_loaded:
                 self.set_tv_address(result['tv_ip'])
                 self.address_loaded = True
@@ -600,7 +651,7 @@ def desktop(screenshot=None, tab='overview'):
             context.add_class('online' if online else 'offline')
             self.server_detail.set_text('Interface ready · Streaming engine ready' if online else
                 'Hosting is off. Use Start / repair when ready.' if stopped else
-                'Interface: ' + ('ready' if result['host_online'] else 'offline') + ' · Streaming engine: ' + ('ready' if result['engine_online'] else 'offline'))
+                'Interface: ' + ('ready' if result['host_online'] else 'offline') + ' · Streaming engine: ' + ('ready' if result['engine_online'] else 'offline') + '\nIf your network changed, open Network and select Auto-detect PC server address.')
             self.updating = True
             for switch, key in ((self.shortcut_switch, 'shortcut_enabled'),
                                 (self.boot_switch, 'start_at_boot'),
@@ -643,7 +694,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--status', action='store_true', help='Print local status without opening the panel')
     parser.add_argument('--screenshot', help=argparse.SUPPRESS)
-    parser.add_argument('--tab', choices=['overview','addons','network'], default='overview', help=argparse.SUPPRESS)
+    parser.add_argument('--tab', choices=['overview','addons','network','downloads','download-bandwidth'], default='overview', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.status:
         print(json.dumps(Backend().status(), indent=2))

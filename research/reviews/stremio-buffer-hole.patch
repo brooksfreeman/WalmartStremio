@@ -1,0 +1,11 @@
+--- hlsConfig.js
++++ hlsConfig.js
+@@ -7,7 +7,7 @@
+     maxMaxBufferLength: 120,
+     maxBufferSize: 64 * 1024 * 1024,
+     maxFragLookUpTolerance: 0,
+-    maxBufferHole: 0,
++    maxBufferHole: 0.1,
+     appendErrorMaxRetry: 20,
+     nudgeMaxRetry: 20,
+     manifestLoadingTimeOut: 30000,

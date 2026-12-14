@@ -13,6 +13,7 @@ import subprocess
 import urllib.request
 
 import tvctl
+from engine_patches import DHT_RETRY_PATCH_ID, patch_dht_retry
 
 VERSION = 'v0.1.22'
 SHA256 = 'fcbab342fcd8990312b400698ae85f9c87aed0326a0da0168c1ddba18c39a415'
@@ -21,6 +22,27 @@ DEPS = tvctl.PRIVATE / 'deps'
 PACKAGE = DEPS / 'stremio-service_amd64.deb'
 BUNDLE = DEPS / 'stremio-service/usr/share/stremio-service'
 WORK = tvctl.PRIVATE / 'stremio-server'
+
+
+def prepare_source(original, bind, port, tv_ip):
+    """Generate source without writing files, contacting devices or starting it."""
+    ipaddress.IPv4Address(bind)
+    ipaddress.IPv4Address(tv_ip)
+    source = original
+    old = 'http.createServer(app)), port = 11470;'
+    peers = json.dumps(['127.0.0.1', '::1', bind, tv_ip])
+    new = ('http.createServer(function(req, res) { '
+           'var peer = String(req.socket.remoteAddress || "").replace(/^::ffff:/, ""); '
+           f'if ({peers}.indexOf(peer) < 0) {{ res.statusCode = 403; return res.end("Forbidden"); }} '
+           'app(req, res); })), port = 11470;')
+    if source.count(old) != 1:
+        raise RuntimeError('Unexpected server HTTP listener; review required')
+    source = source.replace(old, new)
+    old = '"https://stremio.github.io" === req.headers.origin'
+    if source.count(old) != 1:
+        raise RuntimeError('Unexpected server CORS handler; review required')
+    source = source.replace(old, f'({json.dumps(f"http://{bind}:{port}")} === req.headers.origin || {old})')
+    return patch_dht_retry(source)
 
 
 def prepare(bind, port):
@@ -37,20 +59,8 @@ def prepare(bind, port):
         raise RuntimeError('Official package SHA-256 mismatch')
     subprocess.run(['dpkg-deb', '-x', str(PACKAGE), str(DEPS / 'stremio-service')], check=True)
     original = (BUNDLE / 'server.js').read_text()
-    source = original
-    old = 'http.createServer(app)), port = 11470;'
+    source = prepare_source(original, bind, port, tv_ip)
     peers = json.dumps(['127.0.0.1', '::1', bind, tv_ip])
-    new = ('http.createServer(function(req, res) { '
-           'var peer = String(req.socket.remoteAddress || "").replace(/^::ffff:/, ""); '
-           f'if ({peers}.indexOf(peer) < 0) {{ res.statusCode = 403; return res.end("Forbidden"); }} '
-           'app(req, res); })), port = 11470;')
-    if source.count(old) != 1:
-        raise RuntimeError('Unexpected server HTTP listener; review required')
-    source = source.replace(old, new)
-    old = '"https://stremio.github.io" === req.headers.origin'
-    if source.count(old) != 1:
-        raise RuntimeError('Unexpected server CORS handler; review required')
-    source = source.replace(old, f'({json.dumps(f"http://{bind}:{port}")} === req.headers.origin || {old})')
     WORK.mkdir(mode=0o700, exist_ok=True)
     (WORK / 'state').mkdir(mode=0o700, exist_ok=True)
     (WORK / 'server.js').write_text(source)
@@ -58,6 +68,7 @@ def prepare(bind, port):
         'service': VERSION, 'package_url': URL, 'package_sha256': SHA256,
         'source_sha256': hashlib.sha256(original.encode()).hexdigest(),
         'patched_sha256': hashlib.sha256(source.encode()).hexdigest(),
+        'engine_patches': [DHT_RETRY_PATCH_ID],
         'allowed_ips': json.loads(peers), 'frontend_origin': f'http://{bind}:{port}',
     })
     print('Prepared verified official engine. HTTP clients limited to this PC and TV; HTTPS/casting disabled.')

@@ -17,6 +17,7 @@ you watch. This project does not install Stremio directly into the TV’s firmwa
 - Stremio in the TV’s built-in browser, adapted for remote-control navigation.
 - A WatchFree shortcut that opens it without typing a web address.
 - An on-screen search keyboard and remote-friendly playback controls.
+- PC disk preloading before torrent playback, with progress and a **Play now** option.
 - A **Stremio TV** desktop panel with server controls, add-on installation/removal,
   automatic-startup settings, a subtitle-default toggle, a live bandwidth graph
   and TV IP address settings.

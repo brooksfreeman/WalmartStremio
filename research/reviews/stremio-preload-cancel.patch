@@ -1,0 +1,11 @@
+--- withStreamingServer.js
++++ withStreamingServer.js
+@@ -491,6 +491,8 @@
+                     return true;
+                 }
+                 case 'unload': {
++                    if (tvPreloadController) tvPreloadController.abort();
++                    tvPreloadController = null;
+                     if (embeddedASSDiscovery) embeddedASSDiscovery.abort();
+                     embeddedASSDiscovery = null;
+                     loadArgs = null;

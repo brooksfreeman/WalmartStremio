@@ -1,0 +1,15 @@
+--- withStreamingServer.js
++++ withStreamingServer.js
+@@ -330,7 +330,11 @@
+                                     });
+                             })
+                             .then(function(result) {
+-                                if (commandArgs !== loadArgs) {
++                                if (commandArgs !== loadArgs) return result;
++                                return tvPreload(result, commandArgs, preloadSignal);
++                            })
++                            .then(function(result) {
++                                if (!result || commandArgs !== loadArgs) {
+                                     return;
+                                 }
+ 

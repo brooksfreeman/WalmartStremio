@@ -3,6 +3,282 @@
 Updated November 3, 2026 (America/New_York). Project:
 `/path/to/WalmartStremio`.
 
+## November 16 — performance changes deployed locally
+
+Owner authorized backup and local application, with no GitHub push. Applied
+reviewed commit 38cc276 from sibling WalmartStremio-performance worktree to this
+installation, including prepared frontend/build and new Python helper modules.
+Rollback backup: `.private/performance-rollout-20261116T203140/` contains previous changed
+source files, full prepared frontend, private settings snapshots, manifest and
+`rollback.py`. Run that script with python3 to restore prior source/build and
+restart services; it preserves current personal settings. Backup is local/private.
+Pointer: `.private/performance-rollout-latest.json`.
+
+Initial rollout automatically rolled back after a service-state comparison used
+inconsistent unit ordering. Corrected comparison and second rollout passed.
+All three services active/enabled, both HTTP health endpoints pass, served frontend
+matches candidate, gzip bytes and ETag 304 verified. Engine source and settings
+unchanged. All 50 Python tests pass from installed source. No TV navigation,
+firmware change or GitHub upload. Reopen Stremio normally to load new frontend;
+actual sustained TV playback improvement remains unverified.
+
+## November 16 — isolated performance branch, not deployed
+
+Owner prioritizes startup speed, buffering and responsiveness; security hardening
+is deferred. Created a public source baseline commit because the checkout had no
+commits, then worktree `../WalmartStremio-performance` on branch
+`perf/streaming-responsiveness`. Original services/build/settings untouched.
+No push, restart, TV launch or active playback interruption.
+
+Second review fixed stale gzip selection after older-timestamp source replacement
+and delayed engine-exit detection when a transcoder inherits stdout. Candidate
+now requires gzip version metadata and supervises child exit independently of
+pipe EOF. All 50 Python tests and rebuilt frontend pass; see review document.
+
+Candidate changes and evidence are in `docs/PERFORMANCE-REVIEW.md`. Five-minute
+preloading now has a 32 MiB floor when duration is known, with the old 256 MiB
+fallback for unknown duration. Keep this distinction: it does not simply cap
+all sources at 32 MiB. The same five-minute estimate, 1 GiB upper bound and
+short-file EOF avoidance remain. HLS gap/retry handling, static compression/cache,
+TV navigation/polling overhead, bounded hosting/logs and audited persistence/
+add-on lifecycle failures were addressed. No codec/resolution reductions.
+
+Staging uses a copied frontend source/dependency tree and a symlink to
+the official extracted engine package, used only for reads by isolated fixtures. It has no copied
+TV credentials, profiles, settings, cache or active stream data. Do not install
+staging service units or point production at this worktree without a deliberate
+rollout. Live smooth playback remains unverified.
+
+## November 16 — live startup wait and buffering report
+
+Owner reports long startup, low desktop bandwidth and mid-episode buffering.
+Confirmed actual TV preload screen through owner feedback: counter initially
+1/256, subsequently 21/256. Hosting/engine/watcher all active; engine has zero
+automatic restarts in this boot. Page host has one startup retry after its LAN
+address was temporarily unavailable; health currently passes. Cache/speed settings
+still match the November 15 rollout; disk has about 369 GiB free.
+
+Live source changed during observation. Earlier selected file reached 99.9%
+cached, about 452 MiB engine-downloaded, with transfer roughly 3–6 MiB/s; it then
+became inactive. This is not evidence that the newly selected source is cached.
+New selected file is about 557 MiB. Engine transfer initially 0.18–0.55 MiB/s,
+then increased to about 1.3 MiB/s and 81.9 MiB downloaded. Tiny 64 KiB reads at
+0, 1 and 2 MiB returned 206 immediately, consistent with a working cache reader.
+Owner-visible counter progression supports functioning preload, not a frozen
+overlay. The fixed 256 MiB minimum makes slow-source startup take minutes.
+
+Five TV pings had no loss but 64–163 ms latency; this small sample does not
+establish video throughput or explain buffering. Previous attempt spawned
+AV1-to-H.264 and AAC conversion processes; conversion speed during actual
+playback has not been measured. No service restart, settings/source/add-on
+change, TV navigation or deployed code change. Mid-episode buffering cause and
+smooth playback after this preload remain unverified. Do not claim repaired.
+
+Owner then reports most streams are slow and questions the shared setup; do not
+attribute this generally to poor sources. PC initially used Ethernet for its
+default internet route and Wi-Fi for the TV subnet. Owner physically unplugged
+Ethernet for comparison. Readback: carrier=0 and Wi-Fi is the sole default route;
+all hosting services stayed active with unchanged restart counts. Existing
+557 MiB episode now reports 100% cached and zero download/selection activity,
+so its zero rate cannot compare the two internet paths. A 16 MiB cached range
+read on loopback completed in 0.066 seconds (~243 MiB/s).
+
+Wi-Fi-only licensed Big Buck Bunny control: a 16 MiB range at 64 MiB returned
+206 in 9.04 seconds (~1.77 MiB/s including initial wait), 19 peers, 27.15 MiB
+engine-downloaded. Removed only the diagnostic sample afterward. This confirms
+fresh transfer over Wi-Fi, not that Wi-Fi is faster than Ethernet: no matched
+Ethernet run in this pass. Asked whether TV is playing/buffering/preparing;
+Owner subsequently confirmed **Playing** with Wi-Fi only. This does not yet
+establish sustained playback without buffering or improvement on an uncached
+episode. No network configuration changed by
+Codex, no service restart or TV navigation.
+
+## November 15 — PC cache and startup preloading installed
+
+Owner prefers longer startup over mid-episode buffering and explicitly authorized
+the implementation and interrupting active playback. Added PC disk warm-up through
+scripts/torrent_preload.py and the origin/allowlist-checked /playback-preload POST
+in serve_lab. client/TVPreload.js displays real byte progress before the prepared
+streaming wrapper dispatches decoder load; Play now skips, Back browses, unload
+aborts and late results cannot start an old stream. Direct HTTP/debrid paths bypass
+the helper. TVRemoteBar lets the preload overlay handle remote keys. CSS is copied
+as global LESS for the pinned frontend loader. Preparation is repeatable.
+
+Target is 256 MiB–1 GiB, roughly five minutes using probe average bitrate; resume
+uses an estimated one-minute lead-in. Short remaining files target at most 80%
+so startup does not wait for EOF. Actual isolated synthetic engine testing exposed
+a final-piece HTTP read stall despite a complete verified fixture on disk; this
+is bounded fixture evidence, not proof about the owner's previous buffering.
+The engine binary/source and the existing DHT fix were not modified for preloading.
+One warm-up at a time, ten-minute retry limit, five-second source socket timeout,
+and selected-file size plus 5 GiB disk reserve. The endpoint accepts no source
+URL, tracker, filename or credentials; sends only state/byte counts.
+
+Applied to the existing engine: cacheSize=21474836480 (20 GiB), soft threshold
+33554432 (32 MiB/s), hard limit 78643200 (75 MiB/s). Compared immediate before/after
+settings and preserved unrelated values, including connection count. HLS now
+targets 90 seconds ahead, maximum setting 120, back buffer 15, byte budget setting
+64 MiB (not a strict memory ceiling). See docs/PLAYBACK-CACHE.md for limits.
+
+37 Python tests, 12 DHT Node tests, prepared-wrapper lifecycle checks, isolated
+Chrome with actual remote controls and screenshot, subtitle checks, and real-engine
+network-namespace A/B/preload checks passed. Synthetic PC preload verified 104857
+bytes; prior DHT correction still discovers and transfers. Production build passed
+with the same two asset-size warnings. Reviewed research/reviews/preload-screen.png.
+Live production JS hash matches the served bundle; live settings and new endpoint
+validation passed. All three services active with NRestarts=0 after deployment;
+enabled/boot preferences unchanged. No GitHub upload or add-on/subtitle changes.
+
+First promotion automatically restored the old build/settings after its page-host
+health check incorrectly used loopback; corrected check uses the configured LAN
+origin, and second promotion succeeded. Rollback/build/settings/deployment record:
+.private/preload-rollout-20261115T204331-0500/; pointer in
+.private/preload-rollout-latest.json. Stale candidate source CSS from an early
+build attempt is unused; current preparation imports TVPreload.less.
+
+Fresh TV-document launch and subsequent state read timed out. Owner then confirmed
+they **turned the TV off to go to bed**. Do not wake/relaunch it or keep retrying.
+Update is installed for next normal Stremio opening; actual TV preload/playback
+visual confirmation remains pending. Do not claim the powered-off TV loaded it.
+
+## November 15 — DHT retry fix deployed locally
+
+Owner explicitly authorized “push the changes and do what you need” after
+requesting separate staging while watching. Promoted the reviewed retry fix,
+tests and validation artifacts from Stremio-streaming-fix-staging-20261115 with
+expected-live/candidate hash checks. Updated the generated engine and matching
+preparation record together; patch ID is dht-completion-retry-v1. New source
+dependencies are scripts/engine_patches.py and scripts/engine_dht_retry.js;
+scripts/stremio_service.py now applies the guarded correction during preparation.
+
+Stopped/restarted only the active watcher and engine for replacement; frontend
+PID unchanged. All three services restored active/enabled, with original
+preferences retained. TV/address, subtitles, add-on-state and credential files
+were not changed. No TV power/input/navigation, frontend rebuild or GitHub upload.
+All 28 Python and 12 Node checks passed again from the live project. Both health
+endpoints passed; engine NRestarts=0 after the requested restart. A fresh 64 KiB
+range at 8 MiB in the licensed test video returned 206 in 1.8s with nine peers and
+1343488 engine-downloaded bytes; removed only that test torrent afterward.
+This verifies live engine transfer, not owner-visible TV playback after restart.
+
+Rollback backup and deployment record:
+.private/engine-retry-rollout-20261115T201226-0500/.
+Staging copy was removed after final hash/settings checks; only the named
+Stremio-streaming-fix-staging-20261115 duplicate was deleted. Staging-only
+metadata/handoff were retained with the rollback record. See
+research/reviews/dht-retry-deployment.md for the deployment and cleanup result.
+The earlier source-only diagnosis is superseded by the deterministic full-engine
+A/B test in research/reviews/dht-retry-fix-validation.md and its JSON report.
+An unreachable source can still stall; this fix restores completed DHT retries.
+Use node --test tests/test_engine_dht_retry.js for the corrected code. Historical
+research/reviews/check-dht-retry.js intentionally reproduces the *old* bug and
+should not be treated as a passing regression check against the fixed engine.
+
+## November 15 — server-side cause audit after playback recovered
+
+Owner specifically asks whether our server causes recurring loading. Earlier
+source-only conclusion was too definite. See
+research/reviews/stream-startup-diagnosis.md for evidence and causal limits.
+Engine source/hash matches verified package with only expected HTTP allowlist/
+CORS changes. No restarts, descriptor/memory/disk exhaustion or OOM events found.
+Actual component output is in private service logs, not journal: current-start
+engine output contains two SIGKILL probe-termination errors. Bundled HLS probe
+has a 120s default timeout; stalled input is consistent, not proven causal.
+
+Found a reproducible bundled DHT wrapper retry weakness: lookup abort function
+is retained after lookup completion, suppressing future run() calls until pause/
+resume. Live streams each had one DHT request and zero DHT results while trackers
+had 19 requests. Offline actual-wrapper harness with fake timers/clients confirms
+one lookup after completion plus ten run cycles; pause/resume permits another.
+Harness: node research/reviews/check-dht-retry.js .private/stremio-server/server.js.
+No network/device operations in harness. Each torrent has its own DHT client;
+licensed control did not directly reset the episode's DHT search. No proof that
+this limitation was the sole delay cause or that control caused recovery.
+No production patch, settings change, restart or TV navigation performed.
+Candidate next engineering step: guarded DHT-completion retry correction with
+lifecycle tests and isolated engine validation before altering live hosting.
+
+## November 15 — recurring zero-bandwidth loading, playback recovered
+
+Owner again reports TV loading with desktop bandwidth near zero, multiple
+Torrentio streams attempted. All three services active; frontend/engine health
+and authenticated TV state read passed. Three torrent engines initially had zero
+connected peers; two had no metadata or downloaded bytes, one had metadata and
+1376256 downloaded bytes before stalling. No engine error codes observed; disk
+had ample free space. Tiny TCP control traffic was measurable despite no video.
+
+Same licensed sample control returned 206 and 256 KiB in 1.57s, with seven peers
+and 1277952 engine-downloaded bytes. Existing bandwidth sampler measured about
+7.3 Mb/s receive during this check. Removed only the diagnostic sample afterward.
+Cached Torrentio descriptor was on the official host; manifest and owner-specified
+episode result requests succeeded. No raw configured URLs or hashes printed.
+Matched the attempted torrent hashes internally: one source advertised 30 seeders
+but had zero connected peers/bytes. Another advertised four and subsequently
+connected to one peer, reaching 81477632 downloaded bytes during investigation.
+Owner then explicitly confirmed **It started playing** on the TV.
+
+No service restart, settings/add-on change or TV navigation was performed.
+Recovery followed a source peer connection; do not describe it as a code repair
+or assume displayed seeder counts guarantee immediate connectivity. No change to
+Torrentio configuration was needed or made. Public GitHub not updated.
+
+## November 13 — streams spin with zero bandwidth
+
+Owner reports fast internet speed tests, selected streams spinning, another
+stream also failing, and desktop bandwidth showing no receive/send. All three
+hosting services were active; frontend and engine health passed, configured PC
+bind remained present, and authenticated TV state read succeeded on SmartCast.
+Two attempted torrent engines each showed zero peers, zero downloaded bytes and
+no torrent metadata despite repeated connection attempts. Peer discovery returned
+some candidates; this does not prove those candidates can supply the video.
+
+Controlled test used only the project's existing CC BY Big Buck Bunny sample.
+Same engine acquired metadata and 14 peers within four seconds. A separate
+64 KiB HTTP range request returned 206 and all requested video bytes in 1.17s;
+engine reported 278528 downloaded bytes and five peers. Public direct HLS test
+playlist also returned 200. Removed only our diagnostic sample engine after each
+test; the two original attempts remained unchanged at zero peers/bytes/metadata.
+No service restart, settings change, add-on change or TV navigation performed.
+No live TV playback verified. Evidence points to unavailable selected sources;
+next user check is a different release/title with a high seed count. Do not infer
+a general peer-network block or change DNS/firewall based on these observations.
+
+## November 12 — manual force launch and IP repair follow-up
+
+Owner saved TV IPv4 192.0.2.35 through the Network panel. Read-only checks
+confirmed the paired TLS certificate, engine allowlist/hash, unchanged PC bind
+192.0.2.24 and both hosting health endpoints. TV control reads initially
+returned HTTP400 non-JSON "Dangerous request detected." Owner confirms unplugging
+the TV for 10 seconds restored operation. The TV IPv4 address was correct;
+the IPv4 default gateway is the router and does not belong in the TV field.
+
+Owner requested a manual desktop force-launch button. Moved the existing launch
+control from the bottom of Overview into the top server card and renamed it
+**Force launch Stremio on TV**. Starts hosting if needed, waits for health, checks
+state_extended and uses the previously observed SmartCast key only when needed
+to leave HDMI. Waits for SmartCast readback before sending the Stremio launch.
+Already-SmartCast launches directly. TV must be on; no power command is sent.
+Feedback now appears in the top card, and launch success says only that the
+request was accepted. Opening the panel does not trigger a launch.
+
+All 24 Python tests passed, including five mocked launch checks. Real GTK with
+mocked backend passed top placement, manual click, busy guard, confirmation and
+error feedback. Fixture screenshot visually reviewed at
+research/reviews/force-launch-panel.png. No live launch/input switching performed
+for this update; owner visual confirmation of the new button remains pending.
+The normal desktop launcher reads this source directly; no frontend rebuild or
+publication snapshot update needed/performed. Hosting services were not changed
+by implementation or tests. Reopened the desktop panel to load the new control.
+
+Owner then requested GitHub push. Published four reviewed files to
+brooksfreeman/WalmartStremio main as 871258ac841c3755f2b2feabf5b0785e89cea6a0:
+scripts/tv_control_panel.py, tests/test_tv_launch.py, docs/DESKTOP-CONTROL.md and
+docs/INSTALLATION.md. Preserved generic /home/your-user documentation paths.
+Used the connected GitHub API with the existing main commit as parent and an
+expected-head check; verified main afterward. All 24 Python tests passed again.
+Local handoff/TV data and screenshots were not uploaded. This working directory
+still has no local commits or Git remote; the old publication folder is stale.
+
 ## November 10 public update
 
 Desktop Overview adds **Subtitles on by default**. The boolean preference stays

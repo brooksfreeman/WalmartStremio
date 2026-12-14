@@ -18,10 +18,28 @@ def identity():
     return tvctl.read_private('tv.json')['certificate_sha256']
 
 
+def validate_descriptor(addon):
+    if not isinstance(addon, dict):
+        raise ValueError('Invalid add-on descriptor')
+    manifest = addon.get('manifest')
+    flags = addon.get('flags', {})
+    if (not isinstance(addon.get('transportUrl'), str) or not addon['transportUrl']
+            or not isinstance(manifest, dict) or not isinstance(flags, dict)
+            or any(not isinstance(manifest.get(key, ''), str) for key in ('name', 'version'))
+            or type(flags.get('protected', False)) is not bool):
+        raise ValueError('Invalid add-on descriptor')
+    return addon
+
+
 def cached_addons():
     try:
         state = tvctl.read_private(STATE)
-        return state['addons'] if state.get('tv_identity') == identity() else []
+        if not isinstance(state, dict) or state.get('tv_identity') != identity():
+            return []
+        addons = state.get('addons')
+        if not isinstance(addons, list):
+            return []
+        return [validate_descriptor(addon) for addon in addons]
     except (OSError, ValueError, KeyError):
         return []
 
@@ -86,8 +104,7 @@ def receive_report(data):
     if set(data) != {'nonce', 'addons', 'error'} or not isinstance(data['addons'], list) or len(data['addons']) > 100:
         raise ValueError('Invalid add-on report')
     for addon in data['addons']:
-        if not isinstance(addon, dict) or not isinstance(addon.get('transportUrl'), str) or not isinstance(addon.get('manifest'), dict):
-            raise ValueError('Invalid add-on descriptor')
+        validate_descriptor(addon)
     urls = [a['transportUrl'] for a in data['addons']]
     target = request.get('addon', {}).get('transportUrl')
     error = data['error'] is not None

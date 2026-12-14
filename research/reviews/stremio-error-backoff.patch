@@ -1,0 +1,11 @@
+--- hlsConfig.js
++++ hlsConfig.js
+@@ -24,7 +24,7 @@
+             errorRetry: {
+                 maxNumRetry: 6,
+                 retryDelayMs: 1000,
+-                maxRetryDelayMs: 15
++                maxRetryDelayMs: 8000
+             }
+         }
+     }

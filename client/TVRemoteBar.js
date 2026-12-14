@@ -1,13 +1,16 @@
 // Owner TV adaptation for Stremio Web. No TV credentials are present here.
 const React = require('react');
+const diagnostics = require('./TVDiagnostics');
 
 function TVRemoteBar({ state, menusOpen, active, onPlayPause, onSeek, onCaptions, onAudio, onBrowse, onCloseMenus }) {
     const [shown, setShown] = React.useState(true);
     const bar = React.useRef(null);
+    const lastButton = React.useRef(0);
     const timer = React.useRef(null);
     const actions = React.useRef({});
     actions.current = { onPlayPause, onSeek, onCaptions, onAudio, onBrowse, onCloseMenus };
     const emit = React.useCallback((kind, message) => {
+        if (!diagnostics.enabled) return;
         const el = document.querySelector('video');
         const data = { kind, message, video: {
             source: 'stremio-tv', time: el?.currentTime ?? null,
@@ -26,16 +29,19 @@ function TVRemoteBar({ state, menusOpen, active, onPlayPause, onSeek, onCaptions
         if (state.paused === false) timer.current = setTimeout(() => setShown(false), 7000);
     }, [state.paused]);
     React.useEffect(() => {
-        if (active && shown && !menusOpen) requestAnimationFrame(() => bar.current?.querySelector('button')?.focus());
+        if (!active || !shown || menusOpen) return;
+        const frame = requestAnimationFrame(() => bar.current?.querySelectorAll('button')[lastButton.current]?.focus());
+        return () => cancelAnimationFrame(frame);
     }, [active, shown, menusOpen]);
     React.useEffect(() => {
         reveal();
-        const interval = setInterval(() => emit('stremio-player-state'), 5000);
+        const interval = diagnostics.enabled ? setInterval(() => emit('stremio-player-state'), 5000) : null;
         return () => { clearInterval(interval); clearTimeout(timer.current); };
     }, [emit, reveal]);
     React.useEffect(() => {
         if (!active) return;
         const keydown = (e) => {
+            if (document.querySelector('.tv-preload')) return;
             const back = ['Escape', 'Backspace', 'BrowserBack', 'GoBack'].includes(e.key) || [461, 10009].includes(e.keyCode);
             if (back && (menusOpen || shown)) {
                 e.preventDefault();
@@ -57,13 +63,16 @@ function TVRemoteBar({ state, menusOpen, active, onPlayPause, onSeek, onCaptions
                 return;
             }
             const buttons = Array.from(bar.current?.querySelectorAll('button') || []);
-            if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || !shown) {
+            if (e.key === 'ArrowDown') {
+                setShown(false);
+            } else if (!shown || e.key === 'ArrowUp') {
                 reveal();
-                requestAnimationFrame(() => bar.current?.querySelector('button')?.focus());
             } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
                 reveal();
                 const index = buttons.indexOf(document.activeElement);
-                buttons[(index + (e.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+                const step = e.key === 'ArrowLeft' ? -1 : 1;
+                const next = index < 0 ? lastButton.current : Math.min(buttons.length - 1, Math.max(0, index + step));
+                buttons[next]?.focus();
             } else if (e.key === 'Enter') {
                 reveal();
                 if (buttons.includes(document.activeElement)) document.activeElement.click();
@@ -74,14 +83,10 @@ function TVRemoteBar({ state, menusOpen, active, onPlayPause, onSeek, onCaptions
         return () => window.removeEventListener('keydown', keydown, true);
     }, [active, menusOpen, shown, reveal, emit]);
     if (!active || menusOpen || !shown) return null;
-    const style = { position: 'absolute', zIndex: 100, bottom: '2vh', left: '3vw', right: '3vw',
-        padding: '1vw', background: 'rgba(12,10,24,.96)', borderRadius: '1vw', display: 'flex', gap: '1vw' };
-    const buttonStyle = { fontSize: '1.5vw', padding: '1vw 1.4vw', color: 'white', border: '2px solid #a68bff',
-        borderRadius: '.5vw', background: '#35265a' };
-    const button = (text, handler) => <button key={text} style={buttonStyle} onFocus={e => {e.target.style.outline = '4px solid white';}}
-        onBlur={e => {e.target.style.outline = '';}} onClick={handler}>{text}</button>;
-    return <div ref={bar} style={style} aria-label="TV remote controls">
-        {button(state.paused ? 'Play' : 'Pause', onPlayPause)}
+    const button = (text, handler, key = text) => <button key={key} type="button" onClick={handler}>{text}</button>;
+    return <div ref={bar} className="tv-remote-bar" role="toolbar" aria-label="TV remote controls"
+        onFocus={e => { lastButton.current = Array.from(bar.current.children).indexOf(e.target); }}>
+        {button(state.paused ? 'Play' : 'Pause', onPlayPause, 'play-pause')}
         {button('−10 s', () => onSeek(Math.max(0, (state.time || 0) - 10000)))}
         {button('+10 s', () => onSeek(Math.min(state.duration || Infinity, (state.time || 0) + 10000)))}
         {button('Captions', () => {setShown(false); onCaptions();})}

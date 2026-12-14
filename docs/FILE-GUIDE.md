@@ -15,6 +15,7 @@ The installation guide lists every command needed for the supported setup.
 | `client/TVRemoteBar.js` | Playback controls designed for the TV remote |
 | `client/TVSearchKeyboard.js` | Search keyboard usable with directional buttons |
 | `client/TVRuntime.js` | TV navigation and browser behavior adjustments |
+| `client/TVPreload.js`, `client/TVPreload.css`, `scripts/torrent_preload.py` | Warm the PC torrent cache before playback, with byte progress and Play now/Back controls |
 | `client/TVAddonManager.js`, `client/TVAddonImport.js` | TV-side add-on operations and optional import support |
 | `scripts/serve_lab.py` | Hosts the built frontend and local control endpoints on port 8099; also contains diagnostic endpoints |
 | `scripts/stremio_service.py` | Downloads, checks and prepares the pinned media engine, then runs it on port 11470 |
@@ -87,6 +88,7 @@ their associated research notes before using them; they are not setup shortcuts.
 | `docs/FILE-GUIDE.md` | This map of the repository |
 | `docs/DESKTOP-CONTROL.md`, `docs/PC-STREMIO-HOME.md` | Detailed technical notes on desktop controls and shortcut behavior |
 | `docs/stremio-build.md` | Build history and implementation notes; installation guide is the first-time setup reference |
+| `docs/PLAYBACK-CACHE.md` | Cache/preloading behavior, limits, local tuning and verification |
 | `docs/findings.md`, `research/reviews/*.json` | Dated findings and validation summaries, not live status or universal compatibility claims |
 | `research/reviews/stremio-*.patch` | Saved source-change records; `prepare_stremio_tv.py` applies the adaptations and may regenerate dependency patches |
 | Other files in `research/reviews/` | Supporting research summaries, artifact identities, screenshots and validation evidence |

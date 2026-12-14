@@ -93,3 +93,38 @@ class Sampler:
                         rates[i] += max(0, values[i] - before[i]) / elapsed
         self.previous, self.last_time = current, now
         return {'time': now, 'available': True, 'receive_bps': rates[0], 'send_bps': rates[1]}
+
+
+class DownloadRates:
+    """Read the dedicated DownloadLocal client's own transfer counters."""
+    def __init__(self):
+        import requests
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.url = None
+
+    def sample(self):
+        import requests
+        import shlex
+        import json
+        try:
+            if self.url is None:
+                config = Path.home() / '.local/share/stremio-downloadlocal/service.env'
+                env = dict(pair.split('=', 1) for pair in shlex.split(config.read_text()))
+                url = env['QB_URL']
+                response = self.session.post(url + '/api/v2/auth/login', timeout=2,
+                                             data={'username': env['QB_USER'], 'password': env['QB_PASS']})
+                response.raise_for_status()
+                if response.text.strip() != 'Ok.' and not self.session.cookies:
+                    return None
+                self.url = url
+            state = Path.home() / '.local/share/stremio-downloadlocal/data/state.json'
+            records = json.loads(state.read_text()) if state.exists() else {}
+            managed = {r.get('infoHash') for r in records.values()}
+            response = self.session.get(self.url + '/api/v2/torrents/info', timeout=2)
+            response.raise_for_status()
+            torrents = [t for t in response.json() if t['hash'] in managed]
+            return sum(t['dlspeed'] for t in torrents), sum(t['upspeed'] for t in torrents)
+        except (requests.RequestException, OSError, KeyError, TypeError, ValueError):
+            self.url = None
+            return None

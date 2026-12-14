@@ -1,0 +1,16 @@
+--- hlsConfig.js
++++ hlsConfig.js
+@@ -2,9 +2,10 @@
+     debug: false,
+     enableWorker: false,
+     lowLatencyMode: false,
+-    backBufferLength: 30,
+-    maxBufferLength: 50,
+-    maxMaxBufferLength: 80,
++    backBufferLength: 15,
++    maxBufferLength: 90,
++    maxMaxBufferLength: 120,
++    maxBufferSize: 64 * 1024 * 1024,
+     maxFragLookUpTolerance: 0,
+     maxBufferHole: 0,
+     appendErrorMaxRetry: 20,

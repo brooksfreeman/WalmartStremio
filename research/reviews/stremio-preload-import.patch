@@ -1,0 +1,10 @@
+--- withStreamingServer.js
++++ withStreamingServer.js
+@@ -5,6 +5,7 @@
+ var deepFreeze = require('deep-freeze');
+ var mediaCapabilities = require('../mediaCapabilities');
+ var convertStream = require('./convertStream');
++var tvPreload = require('./TVPreload');
+ var buildProxyUrl = require('./buildProxyUrl');
+ var subtitleTypes = require('../withHTMLSubtitles/subtitleTypes');
+ var usesCanvasASS = require('../withHTMLSubtitles/usesCanvasASS');

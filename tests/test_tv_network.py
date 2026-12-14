@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import engine_patches
 import tv_control_panel
 import tv_network
 import tvctl
@@ -149,6 +150,63 @@ class NetworkTests(unittest.TestCase):
         self.backend.update_tv_ip(self.old)
         self.backend.service.assert_not_called()
         self.assert_original()
+
+    def prepare_pc_fixture(self):
+        root = self.private / 'project'
+        bundle = self.private / 'bundle'
+        bundle.mkdir()
+        original = ('http.createServer(app)), port = 11470; "https://stremio.github.io" === req.headers.origin '
+                    + engine_patches.ORIGINAL_DHT_MODULE)
+        (bundle / 'server.js').write_text(original)
+        source = tv_network.stremio_service.prepare_source(original, self.pc, 8099, self.old)
+        self.path.write_text(source)
+        tvctl.save_private('stremio-server-preparation.json',
+                           dict(self.record, patched_sha256=hashlib.sha256(source.encode()).hexdigest()))
+        units = []
+        for folder in (root / 'config/systemd', self.private / '.config/systemd/user'):
+            folder.mkdir(parents=True)
+            for name in tv_control_panel.UNITS.values():
+                path = folder / name
+                path.write_text(f'ExecStart=/usr/bin/python service_entry --bind {self.pc}\n')
+                units.append(path)
+        for mock in (patch.object(tvctl, 'ROOT', root), patch.object(Path, 'home', return_value=self.private),
+                     patch.object(tv_network.stremio_service, 'BUNDLE', bundle),
+                     patch.object(tv_network, 'pc_address_for_tv', return_value=self.new)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.backend.command = Mock()
+        return units
+
+    def test_pc_change_updates_units_and_engine(self):
+        units = self.prepare_pc_fixture()
+        calls = self.services(('lab', 'engine', 'watch'))
+        self.assertIn(self.new, self.backend.detect_pc_address())
+        for path in units:
+            self.assertIn('--bind ' + self.new, path.read_text())
+        record = tvctl.read_private('stremio-server-preparation.json')
+        self.assertEqual(record['frontend_origin'], f'http://{self.new}:8099')
+        self.assertEqual(record['allowed_ips'], ['127.0.0.1', '::1', self.new, self.old])
+        self.assertEqual(record['patched_sha256'], hashlib.sha256(self.path.read_bytes()).hexdigest())
+        self.assertNotIn(self.pc, self.path.read_text())
+        self.assertEqual(tvctl.read_private('tv.json'), self.tv)
+        self.backend.command.assert_called_once_with('systemctl', '--user', 'daemon-reload')
+        self.assertEqual(calls[-2:], [('start', ('lab', 'engine')), ('start', ('watch',))])
+
+    def test_pc_change_rolls_back_if_restart_fails(self):
+        units = self.prepare_pc_fixture()
+        paths = [*units, self.path, self.private / 'stremio-server-preparation.json']
+        before = [path.read_bytes() for path in paths]
+        self.services(('lab', 'engine'), fail_start=True)
+        with self.assertRaisesRegex(RuntimeError, 'were restored'):
+            self.backend.detect_pc_address()
+        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertEqual(self.backend.command.call_count, 2)
+
+    def test_pc_already_current_skips_service_changes(self):
+        self.services()
+        with patch.object(tv_network, 'pc_address_for_tv', return_value=self.pc):
+            self.assertIn('already', self.backend.detect_pc_address())
+        self.backend.service.assert_not_called()
 
 
 class CertificateTests(unittest.TestCase):

@@ -1,0 +1,10 @@
+--- withStreamingServer.js
++++ withStreamingServer.js
+@@ -155,6 +155,7 @@
+         var self = this;
+         var loadArgs = null;
+         var embeddedASSDiscovery = null;
++        var tvPreloadController = null;
+         var loaded = false;
+         var actionsQueue = [];
+         var videoParams = null;

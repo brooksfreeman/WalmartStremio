@@ -2,20 +2,24 @@
 """Serve only the TV lab assets, never the project or credentials directory."""
 import argparse
 import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as BaseThreadingHTTPServer
 import json
 import mimetypes
 import os
 from pathlib import Path
 import re
 import time
+import threading
 import urllib.parse
 
 import tvctl
 from launcher_apps import NATIVE_APPS
 import home_navigation
 import addon_manager
+import addon_sync
 import playback_preferences
+import torrent_preload
+import static_assets
 
 WEB = tvctl.ROOT / "web"
 HOME_RESOURCE_READS = {
@@ -36,8 +40,40 @@ HOME_RESOURCE_READS = {
     '/loki/home/live-hero':'enumerate',
 }
 
-FILES = {"/loopback-home-policy.js", "/loopback-wamp-meta.js", "/tv-local-launcher-rest.html", "/tv-local-launcher.html", "/loopback-home-install.js", "/loopback-registry-probe.js", "/loopback-binding-probe.js", "/loopback-control-probe.js", "/loopback-file-probe.js", "/loopback-inventory.js", "/local-runtime.html", "/local-runtime.js", "/launcher.html", "/launcher.js", "/launcher.css", "/hello.html", "/hello.js", "/style.css", "/player.html", "/player.js", "/test-captions.vtt", "/vendor/hls.min.js",
+FILES = {"/archive-playback.js", "/loopback-home-policy.js", "/loopback-wamp-meta.js", "/tv-local-launcher-rest.html", "/tv-local-launcher.html", "/loopback-home-install.js", "/loopback-registry-probe.js", "/loopback-binding-probe.js", "/loopback-control-probe.js", "/loopback-file-probe.js", "/loopback-inventory.js", "/local-runtime.html", "/local-runtime.js", "/launcher.html", "/launcher.js", "/launcher.css", "/hello.html", "/hello.js", "/style.css", "/player.html", "/player.js", "/test-captions.vtt", "/vendor/hls.min.js",
          "/addon/manifest.json", "/addon/catalog/movie/tv-lab.json", "/addon/meta/movie/tvlab-bbb.json", "/addon/stream/movie/tvlab-bbb.json"}
+
+
+class ThreadingHTTPServer(BaseThreadingHTTPServer):
+    """Bound concurrent clients and idle sockets before handler work."""
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(32)
+        self.allowed_peers = None
+        super().__init__(*args, **kwargs)
+
+    def verify_request(self, request, address):
+        return self.allowed_peers is None or address[0] in self.allowed_peers
+
+    def get_request(self):
+        request, address = super().get_request()
+        request.settimeout(10)
+        return request, address
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
 
 
 def main():
@@ -59,10 +95,17 @@ def main():
             f.write(json.dumps(value, separators=(",", ":")) + "\n")
 
     class Handler(BaseHTTPRequestHandler):
+        def handle(self):
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                # Page unloads cancel ordinary requests as well as preloads.
+                pass
+
         def log_message(self, *_):
             pass
 
-        def respond(self, code, content=b"", content_type="application/json", stremio=False, launcher=False, runtime_probe=False):
+        def respond(self, code, content=b"", content_type="application/json", launcher=False, runtime_probe=False):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
@@ -72,8 +115,6 @@ def main():
                 self.send_header('Vary','Origin')
             self.send_header("X-Content-Type-Options", "nosniff")
             policy = "default-src 'self'; connect-src 'self' https://test-streams.mux.dev; media-src 'self' blob: https://media.w3.org https://test-streams.mux.dev; worker-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-            if stremio:
-                policy = "default-src 'self'; connect-src 'self' http: https: blob:; img-src 'self' http: https: data: blob:; media-src 'self' http: https: blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; base-uri 'self'"
             if launcher:
                 policy = "default-src 'none'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             if runtime_probe:
@@ -117,10 +158,14 @@ def main():
                 asset = (build / relative).resolve()
                 if not asset.is_relative_to(build) or not asset.is_file():
                     return self.respond(404)
-                content_type = 'application/wasm' if asset.suffix == '.wasm' else mimetypes.guess_type(asset)[0] or 'application/octet-stream'
-                return self.respond(200, asset.read_bytes(), content_type, stremio=True)
+                try:
+                    return static_assets.serve(self, asset)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    return
             if path == "/health":
-                return self.respond(200, b'{"ok":true}')
+                index = tvctl.PRIVATE / 'stremio-tv-src/build/index.html'
+                ready = index.is_file() and index.stat().st_size > 0
+                return self.respond(200 if ready else 503, json.dumps({'ok': ready}).encode())
             if path == '/launcher-wallpaper.jpg':
                 asset = tvctl.PRIVATE / 'launcher-wallpaper.jpg'
                 if not asset.is_file():
@@ -179,7 +224,7 @@ def main():
             expected_origin = 'http://127.0.0.1:12345' if path in ('/native-home-policy-report','/loopback-origin-report','/loopback-file-report','/loopback-control-report','/loopback-binding-report','/loopback-registry-report','/loopback-home-report','/loopback-wamp-meta-report') else origin
             if self.client_address[0] not in allowed or self.headers.get("Origin") != expected_origin:
                 return self.respond(403)
-            if path not in ("/native-home-policy-report", "/loopback-wamp-meta-report", "/loopback-home-report", "/loopback-registry-report", "/loopback-binding-report", "/loopback-control-report", "/loopback-file-report", "/loopback-origin-report", "/native-bridge-report", "/home-script-report", "/home-source-report", "/local-runtime-report", "/launcher/launch", "/event", "/home", "/addon-import", "/addon-backup", "/addon-import-complete", "/addon-manager/request", "/addon-manager/backup", "/addon-manager/report"):
+            if path not in ("/tv-download-batch", "/archive-playback", "/playback-preload", "/native-home-policy-report", "/loopback-wamp-meta-report", "/loopback-home-report", "/loopback-registry-report", "/loopback-binding-report", "/loopback-control-report", "/loopback-file-report", "/loopback-origin-report", "/native-bridge-report", "/home-script-report", "/home-source-report", "/local-runtime-report", "/launcher/launch", "/event", "/home", "/addon-import", "/addon-backup", "/addon-import-complete", "/addon-manager/request", "/addon-manager/backup", "/addon-manager/report", "/addon-sync"):
                 return self.respond(404)
             if path.startswith('/addon-') and self.client_address[0] != tv_ip:
                 return self.respond(403)
@@ -187,12 +232,46 @@ def main():
                 return self.respond(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 262144 if path in ('/loopback-binding-report','/loopback-registry-report','/loopback-home-report','/loopback-wamp-meta-report') else 20000000 if path == '/home-script-report' else 3500000 if path in ('/local-runtime-report', '/home-source-report') else 262144 if path in ('/addon-backup','/addon-manager/backup','/addon-manager/report') else 16384
+                limit = 262144 if path in ('/loopback-binding-report','/loopback-registry-report','/loopback-home-report','/loopback-wamp-meta-report') else 20000000 if path == '/home-script-report' else 3500000 if path in ('/local-runtime-report', '/home-source-report') else 262144 if path in ('/addon-backup','/addon-manager/backup','/addon-manager/report','/addon-sync') else 16384
                 if length < 0 or length > limit:
                     return self.respond(413)
                 data = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(data, dict):
                     return self.respond(400)
+                if path == '/tv-download-batch':
+                    from tv_batch_download import submit
+                    code, result = submit(data)
+                    return self.respond(code, json.dumps(result).encode())
+                if path == '/archive-playback':
+                    from drive_library import heartbeat
+                    heartbeat(data.get('id'))
+                    return self.respond(200, b'{}')
+                if path == '/playback-preload':
+                    try:
+                        torrent_preload.validate(data)
+                    except ValueError:
+                        return self.respond(400)
+                    self.connection.settimeout(5)
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/x-ndjson')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    def emit(value):
+                        try:
+                            self.wfile.write(json.dumps(value, separators=(',', ':')).encode() + b'\n')
+                            self.wfile.flush()
+                        except OSError as error:
+                            raise torrent_preload.Disconnected() from error
+                    try:
+                        torrent_preload.preload(data, emit)
+                    except torrent_preload.Disconnected:
+                        pass
+                    return
+                if path == '/addon-sync':
+                    return self.respond(200, json.dumps(addon_sync.synchronize(data, origin)).encode())
                 if path == '/addon-manager/request':
                     try:
                         pending = addon_manager.pending_request(data.get('nonce'))
@@ -336,6 +415,7 @@ def main():
                 return self.respond(500, b'{"ok":false}')
 
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    server.allowed_peers = allowed
     print(f"Lab listening at {origin}/hello.html; only TV and this PC admitted.", flush=True)
     try:
         server.serve_forever()
