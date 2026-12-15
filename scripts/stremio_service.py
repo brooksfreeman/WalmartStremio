@@ -63,13 +63,14 @@ def prepare(bind, port):
     peers = json.dumps(['127.0.0.1', '::1', bind, tv_ip])
     WORK.mkdir(mode=0o700, exist_ok=True)
     (WORK / 'state').mkdir(mode=0o700, exist_ok=True)
-    (WORK / 'server.js').write_text(source)
+    (WORK / 'server.js').write_bytes(source.encode())
     tvctl.save_private('stremio-server-preparation.json', {
         'service': VERSION, 'package_url': URL, 'package_sha256': SHA256,
         'source_sha256': hashlib.sha256(original.encode()).hexdigest(),
         'patched_sha256': hashlib.sha256(source.encode()).hexdigest(),
         'engine_patches': [DHT_RETRY_PATCH_ID],
         'allowed_ips': json.loads(peers), 'frontend_origin': f'http://{bind}:{port}',
+        'previous_pc_ips': [],
     })
     print('Prepared verified official engine. HTTP clients limited to this PC and TV; HTTPS/casting disabled.')
 

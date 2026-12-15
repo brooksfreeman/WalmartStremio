@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare/install the three reversible per-user TV services. Does not enable them."""
+"""Prepare/install the reversible per-user TV services. Does not enable them."""
 import argparse
 import datetime
 import ipaddress
@@ -26,14 +26,17 @@ def main():
     prepared.mkdir(parents=True, exist_ok=True)
     installed = Path.home() / '.config/systemd/user'
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    for component in ('lab', 'engine', 'watch'):
+    for component in ('lab', 'engine', 'watch', 'recovery'):
         name = f'vizio-stremio-{component}.service'
         dependencies = ''
         if component == 'watch':
             dependencies = 'Requires=vizio-stremio-lab.service vizio-stremio-engine.service\nAfter=vizio-stremio-lab.service vizio-stremio-engine.service\n'
+        if component == 'recovery':
+            dependencies = 'Before=vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service\n'
         text = (f'[Unit]\nDescription=Owner TV Stremio {component}\nStartLimitIntervalSec=0\n{dependencies}\n'
                 '[Service]\nType=simple\n'
-                f'ExecStart=/usr/bin/python3 {quoted(tvctl.ROOT / "scripts/service_entry.py")} {component} --bind {bind}\n'
+                f'ExecStart=/usr/bin/python3 {quoted(tvctl.ROOT / "scripts/service_entry.py")} {component}'
+                + ('' if component == 'recovery' else f' --bind {bind}') + '\n'
                 'Restart=on-failure\nRestartSec=5\nUMask=0077\nStandardOutput=null\nStandardError=null\n\n'
                 '[Install]\nWantedBy=default.target\n')
         source = prepared / name

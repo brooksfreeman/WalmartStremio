@@ -22,6 +22,7 @@ import playback_preferences
 from server_bandwidth import DownloadRates, Sampler
 
 UNITS = {name: f'vizio-stremio-{name}.service' for name in ('lab', 'engine', 'watch')}
+RECOVERY_UNIT = 'vizio-stremio-recovery.service'
 
 
 class Backend:
@@ -32,7 +33,8 @@ class Backend:
         return result
 
     def service(self, verb, *names, check=True):
-        return self.command('systemctl', '--user', verb, *(UNITS[n] for n in names), check=check)
+        return self.command('systemctl', '--user', verb,
+                            *(RECOVERY_UNIT if n == 'recovery' else UNITS[n] for n in names), check=check)
 
     def bind(self):
         unit = (tvctl.ROOT / 'config/systemd' / UNITS['lab']).read_text()
@@ -53,40 +55,56 @@ class Backend:
         active = {n: self.service('is-active', n, check=False).stdout.strip() == 'active' for n in UNITS}
         enabled = {n: self.service('is-enabled', n, check=False).stdout.strip() == 'enabled' for n in UNITS}
         linger = self.command('loginctl', 'show-user', str(os.getuid()), '-p', 'Linger', '--value', check=False).stdout.strip() == 'yes'
+        try:
+            recovery = tvctl.read_private('network-recovery-status.json')
+            if not isinstance(recovery, dict):
+                raise ValueError('Invalid recovery status')
+        except (OSError, ValueError):
+            recovery = {'state': 'needs attention', 'detail': 'Background recovery has not reported yet.'}
         return {'host_online': active['lab'] and self.healthy(8099, '/health'),
                 'engine_online': active['engine'] and self.healthy(11470, '/settings'),
                 'server_running': active['lab'] or active['engine'],
                 'shortcut_enabled': home_navigation.watchfree_enabled(),
                 'shortcut_running': active['watch'],
-                'start_at_boot': enabled['lab'] and enabled['engine'] and linger,
+                'start_at_boot': enabled['lab'] and enabled['engine'] and linger and
+                    self.service('is-enabled', 'recovery', check=False).stdout.strip() == 'enabled',
                 'sleep_blocked': self.command('systemctl', '--user', 'is-active', '--quiet', 'vizio-stremio-awake.service', check=False).returncode == 0,
                 'linger': linger, 'enabled': enabled, 'addons': addon_manager.summary(),
                 'tv_ip': tvctl.read_private('tv.json')['ip'], 'pc_ip': self.bind(),
+                'recovery': recovery, 'recovery_running': self.service('is-active', 'recovery', check=False).stdout.strip() == 'active',
                 **playback_preferences.read()}
 
     def subtitles(self, enabled):
         playback_preferences.set_subtitles(enabled)
 
     def update_tv_ip(self, value):
-        change = tv_network.Change(value, self.bind())
-        if change.ip == change.tv['ip']:
-            return
-        self.apply_address_change(change)
+        with tv_network.repair_lock():
+            tv_network.recover_pending(self)
+            change = tv_network.Change(value, self.bind())
+            if change.ip == change.tv['ip']:
+                return
+            self.apply_address_change(change)
 
     def detect_pc_address(self):
-        tv_ip = tvctl.read_private('tv.json')['ip']
-        new = tv_network.pc_address_for_tv(tv_ip)
-        old = self.bind()
-        if new == old:
-            return f'The server already uses this computer’s address ({new}).'
-        change = tv_network.PCChange(old, new, tv_ip, UNITS.values())
-        self.apply_address_change(change, reload_units=True)
-        return f'PC server address updated to {new}.'
+        with tv_network.repair_lock():
+            tv_network.recover_pending(self)
+            tv = tvctl.read_private('tv.json')
+            tv_network.verify_tv(tv['ip'], tv['certificate_sha256'])
+            new = tv_network.pc_address_for_tv(tv['ip'])
+            old = self.bind()
+            if new == old:
+                return f'The server already uses this computer’s address ({new}).'
+            change = tv_network.PCChange(old, new, tv['ip'], UNITS.values())
+            self.apply_address_change(change, reload_units=True)
+            return f'PC server address updated to {new}.'
 
     def apply_address_change(self, change, reload_units=False):
-        change.backup()
         running = [n for n in UNITS if self.service('is-active', n, check=False).stdout.strip()
                    in ('active', 'activating', 'reloading')]
+        if isinstance(change, tv_network.CombinedChange):
+            change.backup(running)
+        else:
+            change.backup()
 
         def resume():
             if reload_units:
@@ -94,23 +112,25 @@ class Backend:
             hosts = [n for n in ('lab', 'engine') if n in running]
             if hosts:
                 self.service('start', *hosts)
-                for _ in range(20):
+                for _ in range(60):
                     if all(self.healthy(8099, '/health') if n == 'lab' else
                            self.healthy(11470, '/settings') for n in hosts):
                         break
-                    time.sleep(.3)
+                    time.sleep(.5)
                 else:
                     raise RuntimeError('The server did not restart.')
             if 'watch' in running:
                 self.service('start', 'watch')
 
         try:
-            self.stop()
+            self.service('stop', 'watch', 'lab', 'engine')
             change.apply()
             resume()
+            if isinstance(change, tv_network.CombinedChange):
+                change.commit()
         except Exception:
             try:
-                self.stop()
+                self.service('stop', 'watch', 'lab', 'engine')
                 change.restore()
                 resume()
             except Exception:
@@ -121,30 +141,37 @@ class Backend:
         return all(self.service('is-enabled', n, check=False).stdout.strip() == 'enabled' for n in ('lab', 'engine'))
 
     def shortcut(self, enabled):
-        # Stop observation before changing its settings; initial state never launches.
-        self.service('stop', 'watch')
-        self.command(sys.executable, str(tvctl.ROOT / 'scripts/configure_home.py'),
-                     'enable-watchfree' if enabled else 'disable-watchfree')
-        self.service('enable' if enabled and self.boot_enabled() else 'disable', 'watch')
-        if enabled:
-            self.service('start', 'lab', 'engine')
-            self.service('start', 'watch')
+        with tv_network.repair_lock():
+            # Stop observation before changing its settings; initial state never launches.
+            self.service('stop', 'watch')
+            self.command(sys.executable, str(tvctl.ROOT / 'scripts/configure_home.py'),
+                         'enable-watchfree' if enabled else 'disable-watchfree')
+            self.service('enable' if enabled and self.boot_enabled() else 'disable', 'watch')
+            if enabled:
+                self.service('start', 'recovery')
+                self.service('start', 'lab', 'engine')
+                self.service('start', 'watch')
 
     def boot(self, enabled):
-        if enabled:
-            self.command('loginctl', 'enable-linger', str(os.getuid()))
-        self.service('enable' if enabled else 'disable', 'lab', 'engine')
-        self.service('enable' if enabled and home_navigation.watchfree_enabled() else 'disable', 'watch')
+        with tv_network.repair_lock():
+            if enabled:
+                self.command('loginctl', 'enable-linger', str(os.getuid()))
+            self.service('enable' if enabled else 'disable', 'recovery', 'lab', 'engine')
+            self.service('enable' if enabled and home_navigation.watchfree_enabled() else 'disable', 'watch')
 
     def start(self, restart=False):
-        if restart:
-            self.service('stop', 'watch')
-        self.service('restart' if restart else 'start', 'lab', 'engine')
-        if home_navigation.watchfree_enabled():
-            self.service('start', 'watch')
+        with tv_network.repair_lock():
+            self.service('start', 'recovery')
+            if restart:
+                self.service('stop', 'watch')
+            self.service('restart' if restart else 'start', 'lab', 'engine')
+            if home_navigation.watchfree_enabled():
+                self.service('start', 'watch')
 
     def stop(self):
-        self.service('stop', 'watch', 'lab', 'engine')
+        with tv_network.repair_lock():
+            self.service('stop', 'recovery')
+            self.service('stop', 'watch', 'lab', 'engine')
 
     def open_tv(self):
         self.start()
@@ -381,7 +408,7 @@ def desktop(screenshot=None, tab='overview'):
             box.pack_start(self.label('PC server address', 'section'), False, False, 0)
             self.pc_address = self.label('Reading server address…', 'muted')
             box.pack_start(self.pc_address, False, False, 0)
-            box.pack_start(self.label('If the server needs attention after a network change, use Auto-detect. It finds the IPv4 address this computer uses to reach the saved TV address. A change briefly restarts running services.', 'muted'), False, False, 0)
+            box.pack_start(self.label('Paired-TV discovery and PC address repair run in the background while hosting is enabled. Auto-detect remains available if recovery needs attention.', 'muted'), False, False, 0)
             detect = Gtk.Button(label='Auto-detect PC server address')
             detect.connect('clicked', lambda _: self.perform(self.backend.detect_pc_address, network='pc'))
             self.controls.append(detect)
@@ -389,7 +416,7 @@ def desktop(screenshot=None, tab='overview'):
             self.pc_message = self.label('To check it yourself, open your computer’s network connection details and look for IPv4 Address.', 'muted')
             box.pack_start(self.pc_message, False, False, 0)
             box.pack_start(self.label('TV IP address', 'section'), False, False, 0)
-            box.pack_start(self.label('If your router gives the TV a new address, find it in the TV’s network settings and enter it here. Keep the TV on.', 'muted'), False, False, 0)
+            box.pack_start(self.label('If automatic discovery cannot find the paired TV, enter its address from the TV’s network settings here.', 'muted'), False, False, 0)
             self.saved_address = self.label('Reading saved address…', 'muted')
             box.pack_start(self.saved_address, False, False, 0)
             address_row = Gtk.Box(spacing=8)
@@ -640,18 +667,20 @@ def desktop(screenshot=None, tab='overview'):
         def display(self, result):
             self.saved_address.set_text('Saved TV address: ' + result['tv_ip'])
             self.pc_address.set_text('Configured IPv4 address: ' + result['pc_ip'])
+            recovery = result.get('recovery', {})
             if not self.address_loaded:
                 self.set_tv_address(result['tv_ip'])
                 self.address_loaded = True
             online = result['host_online'] and result['engine_online']
-            stopped = not result['server_running']
-            self.server_status.set_text('Server online' if online else 'Server stopped' if stopped else 'Server needs attention')
+            stopped = not result['server_running'] and not result.get('recovery_running')
+            state = recovery.get('state', 'needs attention') if result.get('recovery_running') else None
+            self.server_status.set_text(state.capitalize() if state else 'Server online' if online else 'Server stopped' if stopped else 'Server needs attention')
             context = self.server_status.get_style_context()
             context.remove_class('online'); context.remove_class('offline')
             context.add_class('online' if online else 'offline')
-            self.server_detail.set_text('Interface ready · Streaming engine ready' if online else
+            self.server_detail.set_text(('Interface ready · Streaming engine ready\n' + recovery.get('detail', '')) if online else
                 'Hosting is off. Use Start / repair when ready.' if stopped else
-                'Interface: ' + ('ready' if result['host_online'] else 'offline') + ' · Streaming engine: ' + ('ready' if result['engine_online'] else 'offline') + '\nIf your network changed, open Network and select Auto-detect PC server address.')
+                'Interface: ' + ('ready' if result['host_online'] else 'offline') + ' · Streaming engine: ' + ('ready' if result['engine_online'] else 'offline') + '\n' + recovery.get('detail', ''))
             self.updating = True
             for switch, key in ((self.shortcut_switch, 'shortcut_enabled'),
                                 (self.boot_switch, 'start_at_boot'),

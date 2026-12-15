@@ -11,10 +11,12 @@ from bounded_logs import run_logged
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('component', choices=['lab', 'engine', 'watch'])
-    parser.add_argument('--bind', required=True)
+    parser.add_argument('component', choices=['lab', 'engine', 'watch', 'recovery'])
+    parser.add_argument('--bind')
     args = parser.parse_args()
-    bind = str(ipaddress.IPv4Address(args.bind))
+    if args.component != 'recovery' and not args.bind:
+        parser.error('This component requires --bind')
+    bind = str(ipaddress.IPv4Address(args.bind)) if args.bind else None
     os.umask(0o077)
     logs = tvctl.PRIVATE / 'service-logs'
     logs.mkdir(mode=0o700, exist_ok=True)
@@ -22,6 +24,7 @@ def main():
         'lab': ['serve_lab.py', '--bind', bind],
         'engine': ['stremio_service.py', 'run'],
         'watch': ['watch_power.py', '--bind', bind],
+        'recovery': ['network_recovery.py'],
     }
     command = commands[args.component]
     argv = [sys.executable, '-u', str(tvctl.ROOT / 'scripts' / command[0]), *command[1:]]

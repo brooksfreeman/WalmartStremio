@@ -48,15 +48,15 @@ Home screen. No rooting, TV disassembly or firmware flashing is part of setup.
 | --- | --- |
 | TV | Tested on Vizio internal model **W4K65M-1030**, firmware `86.920.9.3-2` |
 | PC | Tested on **Linux Mint 22.3, x86-64, Xfce 4.18**, with systemd and GTK 3 |
-| Network | PC and TV must reach each other on the same LAN; keep the PC IP stable and update TV IP changes in the desktop panel |
+| Network | PC and TV must reach each other on a local network; a background worker is designed to recover ordinary DHCP address changes once the paired TV is reachable |
 | Windows / macOS | No supported installation path yet |
 | Other Vizio models | Unverified; the same brand or screen size does not guarantee compatibility |
 
 This is an experimental source project, not a one-click installer. Setup involves
 a terminal, pairing the TV, building the frontend and installing background
 services. Playback, the WatchFree shortcut and desktop controls have worked on
-the existing setup. **A fresh installation on a second PC and a complete reboot
-of that installation have not been verified.** The latest playback-overlay fix
+the existing setup. **A fresh installation on a second PC, a complete reboot,
+and live automatic address recovery have not been verified.** The latest playback-overlay fix
 passed browser checks; final TV visual confirmation is still pending.
 
 ## Start here

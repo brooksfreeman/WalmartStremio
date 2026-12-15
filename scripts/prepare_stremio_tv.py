@@ -122,6 +122,8 @@ def main():
     shutil.copyfile(ROOT / 'client/TVAddonImport.js', SOURCE / 'src/App/TVAddonImport.js')
     shutil.copyfile(ROOT / 'client/TVAddonSync.js', SOURCE / 'src/App/TVAddonSync.js')
     shutil.copyfile(ROOT / 'client/TVAddonManager.js', SOURCE / 'src/App/TVAddonManager.js')
+    shutil.copyfile(ROOT / 'client/TVGuestSettings.js', SOURCE / 'src/App/TVGuestSettings.js')
+    shutil.copyfile(ROOT / 'client/TVServerSelection.js', SOURCE / 'src/App/TVServerSelection.js')
     search = SOURCE / 'src/components/NavBar/HorizontalNavBar/SearchBar/SearchBar.js'
     shutil.copyfile(ROOT / 'client/TVSearchKeyboard.js', search.parent / 'TVSearchKeyboard.js')
     replace(search, "const styles = require('./styles');", "const styles = require('./styles');\nconst TVSearchKeyboard = require('./TVSearchKeyboard');")
@@ -169,19 +171,35 @@ def main():
     replace(app, '                                    <SearchParamsHandler />', '                                    <SearchParamsHandler />\n                                    <TVAddonImport />')
     replace(app, "const TVAddonImport = require('./TVAddonImport');", "const TVAddonImport = require('./TVAddonImport');\nconst TVAddonManager = require('./TVAddonManager');")
     replace(app, '                                    <TVAddonImport />', '                                    <TVAddonImport />\n                                    <TVAddonManager />')
-    # A new browser origin starts with Stremio's loopback engine, which on a TV
-    # points at the television. Choose the page host for a new guest session.
+    replace(app, "const TVAddonManager = require('./TVAddonManager');", "const TVAddonManager = require('./TVAddonManager');\nconst TVGuestSettings = require('./TVGuestSettings');")
+    replace(app, '                                    <TVAddonManager />', '                                    <TVAddonManager />\n                                    <TVGuestSettings />')
+    # A changed page origin may start with the TV loopback engine or a saved
+    # former PC address. Move only those local selections to this page's host.
     handler = SOURCE / 'src/App/SearchParamsHandler.js'
+    replace(handler, "const React = require('react');", "const React = require('react');\nconst shouldUsePageEngine = require('./TVServerSelection');")
     replace(handler, '    const onConfirm = React.useCallback(() => {', """    const checkedGuestServer = React.useRef(false);
     React.useEffect(() => {
         if (checkedGuestServer.current) return;
         checkedGuestServer.current = true;
         const selected = normalize(profile.settings.streamingServerUrl);
-        if (profile.auth !== null || streamingServerUrl || !DEFAULT_STREAMING_SERVER_URLS.has(selected)) return;
         const host = new URL(window.location.origin);
         if (host.protocol !== 'http:' || loopback(host)) return;
         host.port = '11470';
-        apply(host.href, { save: true, notify: false });
+        (async () => {
+            let previousPcIps = [];
+            try {
+                const response = await fetch('/network-config', {cache: 'no-store'});
+                if (response.ok) {
+                    const config = await response.json();
+                    previousPcIps = config.previous_pc_ips;
+                }
+            } catch (_) { /* The default local selection still has a safe page-host fallback. */ }
+            if (shouldUsePageEngine(selected, window.location.origin, previousPcIps,
+                    DEFAULT_STREAMING_SERVER_URLS, streamingServerUrl) &&
+                    normalize(profile.settings.streamingServerUrl) === selected) {
+                apply(host.href, { save: true, notify: false });
+            }
+        })();
     }, [apply, profile.auth, profile.settings.streamingServerUrl, streamingServerUrl]);
 
     const onConfirm = React.useCallback(() => {""")

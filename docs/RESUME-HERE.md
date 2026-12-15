@@ -1,7 +1,49 @@
 # Resume here
 
-Updated November 3, 2026 (America/New_York). Project:
+Updated December 15, 2026 (America/New_York). Project:
 `/path/to/WalmartStremio`.
+
+## December 15 — automatic DHCP recovery source, not deployed
+
+Implemented source for a background systemd user recovery service. It searches
+the saved TV address, SSDP response hosts and the local neighbor table; then
+falls back to a bounded scan of directly connected IPv4 networks no larger
+than /23 (512 candidate addresses total, 12 workers, 0.75-second fallback TLS timeout).
+Only the saved TV certificate pin grants identity. No pairing token is sent to
+candidates, no new certificate is trusted and no TV power/navigation call is
+made by recovery. The PC source address comes from the kernel route to the
+verified TV, so simultaneous PC/TV changes use one transaction.
+
+`scripts/tv_network.py` now has a shared cross-process repair lock and a
+combined transaction that checks the existing prepared engine, privately backs
+up TV state, engine source/record and affected service units, writes them
+atomically, and rolls back on service failure. A pending marker permits recovery
+after an interrupted write. Desktop Stop server stops recovery as well as hosts;
+disabled boot or WatchFree remains disabled. The worker retries temporary
+unavailability with backoff and reports generic states in the desktop panel.
+Existing guest add-on sync and server-side subtitle default persist across a
+frontend origin change. New `guest_settings.py`/`TVGuestSettings.js` back up a
+strict set of interface and playback preferences keyed to the saved TV pin;
+new origins restore before replacing that backup. A small TV-side selector
+handles the default engine or a recorded former PC engine address. The old
+origin must load this updated app once to create its first guest-preference
+backup. Other origin-local state and signed-in profiles are not migrated.
+
+Isolated Python recovery tests and Node server-selection checks run on this
+Windows source checkout. The pinned frontend source/build and Linux systemd
+runtime are absent here, so neither the frontend rebuild nor a live TV/boot test
+has been performed. Generic SSDP discovery on this TV/network is unverified;
+the bounded directly connected scan is the fallback, and /22 or larger networks
+need an advertised/neighbor hint or manual address entry. No live service,
+network, pairing, TV or GitHub change was made. Before a Linux rollout, rebuild
+the prepared frontend, install the regenerated recovery unit, run Linux tests,
+and check that the host network can connect before login. Later verify a normal
+cold boot, WatchFree launch and actual playback with the owner.
+
+Committed address changes retain `.private/network-recovery-backup-<id>/`; use
+the installation guide's named rollback procedure with services stopped. Source
+rollback also requires the prior source and generated user units. Do not publish
+these backups or private status/log files.
 
 ## November 16 — performance changes deployed locally
 

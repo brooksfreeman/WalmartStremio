@@ -1,6 +1,7 @@
 """Address-change regression checks using synthetic state and mocked services."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -93,8 +94,9 @@ class NetworkTests(unittest.TestCase):
         backups = list(self.private.glob('tv-network-backup-*.json'))
         self.assertEqual(len(backups), 1)
         self.assertEqual(json.loads(backups[0].read_text())['tv'], self.tv)
-        for path in (backups[0], self.path, self.private / 'tv.json'):
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        if os.name != 'nt':
+            for path in (backups[0], self.path, self.private / 'tv.json'):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_online_services_restart_in_order_without_enablement_changes(self):
         calls = self.services(('lab', 'engine', 'watch'))
@@ -159,7 +161,7 @@ class NetworkTests(unittest.TestCase):
                     + engine_patches.ORIGINAL_DHT_MODULE)
         (bundle / 'server.js').write_text(original)
         source = tv_network.stremio_service.prepare_source(original, self.pc, 8099, self.old)
-        self.path.write_text(source)
+        self.path.write_bytes(source.encode())
         tvctl.save_private('stremio-server-preparation.json',
                            dict(self.record, patched_sha256=hashlib.sha256(source.encode()).hexdigest()))
         units = []

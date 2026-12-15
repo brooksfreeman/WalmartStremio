@@ -17,6 +17,7 @@ from launcher_apps import NATIVE_APPS
 import home_navigation
 import addon_manager
 import addon_sync
+import guest_settings
 import playback_preferences
 import torrent_preload
 import static_assets
@@ -128,6 +129,17 @@ def main():
             if self.client_address[0] not in allowed:
                 return self.respond(403)
             path = urllib.parse.urlsplit(self.path).path
+            if path == '/network-config':
+                try:
+                    record = tvctl.read_private('stremio-server-preparation.json')
+                    if record['frontend_origin'] != origin:
+                        raise ValueError('Prepared origin differs')
+                    return self.respond(200, json.dumps({
+                        'engine_url': f'http://{args.bind}:11470',
+                        'previous_pc_ips': record.get('previous_pc_ips', []),
+                    }).encode())
+                except (OSError, ValueError, KeyError, TypeError):
+                    return self.respond(503, b'{"ok":false}')
             if path == '/playback-preferences':
                 try:
                     return self.respond(200, json.dumps(playback_preferences.read()).encode())
@@ -224,9 +236,9 @@ def main():
             expected_origin = 'http://127.0.0.1:12345' if path in ('/native-home-policy-report','/loopback-origin-report','/loopback-file-report','/loopback-control-report','/loopback-binding-report','/loopback-registry-report','/loopback-home-report','/loopback-wamp-meta-report') else origin
             if self.client_address[0] not in allowed or self.headers.get("Origin") != expected_origin:
                 return self.respond(403)
-            if path not in ("/tv-download-batch", "/archive-playback", "/playback-preload", "/native-home-policy-report", "/loopback-wamp-meta-report", "/loopback-home-report", "/loopback-registry-report", "/loopback-binding-report", "/loopback-control-report", "/loopback-file-report", "/loopback-origin-report", "/native-bridge-report", "/home-script-report", "/home-source-report", "/local-runtime-report", "/launcher/launch", "/event", "/home", "/addon-import", "/addon-backup", "/addon-import-complete", "/addon-manager/request", "/addon-manager/backup", "/addon-manager/report", "/addon-sync"):
+            if path not in ("/tv-download-batch", "/archive-playback", "/playback-preload", "/native-home-policy-report", "/loopback-wamp-meta-report", "/loopback-home-report", "/loopback-registry-report", "/loopback-binding-report", "/loopback-control-report", "/loopback-file-report", "/loopback-origin-report", "/native-bridge-report", "/home-script-report", "/home-source-report", "/local-runtime-report", "/launcher/launch", "/event", "/home", "/addon-import", "/addon-backup", "/addon-import-complete", "/addon-manager/request", "/addon-manager/backup", "/addon-manager/report", "/addon-sync", "/guest-settings"):
                 return self.respond(404)
-            if path.startswith('/addon-') and self.client_address[0] != tv_ip:
+            if (path.startswith('/addon-') or path == '/guest-settings') and self.client_address[0] != tv_ip:
                 return self.respond(403)
             if path in ('/native-home-policy-report', '/local-runtime-report', '/home-source-report', '/home-script-report', '/native-bridge-report', '/loopback-origin-report', '/loopback-file-report', '/loopback-control-report', '/loopback-binding-report', '/loopback-registry-report', '/loopback-home-report', '/loopback-wamp-meta-report') and self.client_address[0] != tv_ip:
                 return self.respond(403)
@@ -272,6 +284,11 @@ def main():
                     return
                 if path == '/addon-sync':
                     return self.respond(200, json.dumps(addon_sync.synchronize(data, origin)).encode())
+                if path == '/guest-settings':
+                    try:
+                        return self.respond(200, json.dumps(guest_settings.synchronize(data, origin)).encode())
+                    except ValueError:
+                        return self.respond(400)
                 if path == '/addon-manager/request':
                     try:
                         pending = addon_manager.pending_request(data.get('nonce'))

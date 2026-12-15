@@ -40,7 +40,7 @@ They have not been tested as a complete fresh installation on a second machine.
 | Node | Existing build verified with Node `24.22.2`; upstream declares Node >=22 |
 | Package manager | pnpm `11.8.0`, explicitly pinned in commands |
 | Engine | Official Stremio service `0.1.22`, engine `4.21.0`, Linux amd64 package |
-| Network | TV and PC mutually reachable; no guest/client isolation; stable IPv4 addresses |
+| Network | TV and PC mutually reachable; no guest/client isolation; IPv4 with local discovery or a bounded directly connected subnet |
 | WatchFree | Stable observed app: input `SMARTCAST`, namespace `4`, app ID `3014` |
 
 Other models, firmware revisions, desktops and operating systems are unverified.
@@ -109,8 +109,8 @@ export TVLAB_PC_IP TVLAB_TV_IP
 
 Find the TV address in its Network/TV Information screen. Find the PC address
 in your connection settings or `ip -4 address`. Use the LAN interface that
-reaches the TV, not loopback or an unrelated VPN interface. Reserve both
-addresses in the router's DHCP settings before setup. Continue in this same
+reaches the TV, not loopback or an unrelated VPN interface. DHCP reservations
+are optional; they can shorten recovery after a power outage. Continue in this same
 terminal; the exported variables are used below. Enter addresses only (for example,
 `192.168.1.50`), without `http://` or a port. Do not use `192.0.2.*` addresses
 from older project examples; those are documentation placeholders.
@@ -225,14 +225,14 @@ Home action.
 python3 scripts/stremio_service.py prepare --bind "$TVLAB_PC_IP"
 python3 scripts/install_services.py --bind "$TVLAB_PC_IP" --install
 systemctl --user daemon-reload
-systemctl --user start vizio-stremio-lab.service vizio-stremio-engine.service
+systemctl --user start vizio-stremio-recovery.service vizio-stremio-lab.service vizio-stremio-engine.service
 ```
 
 Engine preparation downloads the official pinned package, checks SHA-256,
 extracts it locally and applies the reviewed LAN allowlist/CORS adaptations. It
 does not install a system package or firewall rule. The services are installed
 but are not enabled at boot by the installer. `install_services.py` regenerates
-the lab, engine and watch files in `config/systemd/` with your actual clone path
+the recovery, lab, engine and watch files in `config/systemd/` with your actual clone path
 and PC address. Do not copy the repository’s example versions directly into
 systemd. Those generated files will show as modified in Git; do not publish your
 machine-specific versions.
@@ -254,8 +254,11 @@ engine is ready.
 
 ## 6. Open Stremio and accept your server address
 
-On first launch, the guest TV app selects the PC hosting the page as its streaming
-server. To check the address or select it manually, open the server settings:
+On first launch, the TV app selects the PC hosting the page as its streaming
+server. After a PC address change, it also recognizes a previously configured
+local engine address recorded by the PC. Explicit server URLs in the launch route
+remain under your control. To check the address or select it manually, open the
+server settings:
 
 ```bash
 python3 scripts/open_stremio.py --bind "$TVLAB_PC_IP" --screen server
@@ -322,10 +325,10 @@ requires it, mark the shortcut as allowed/trusted. A direct fallback is
 
 | Control | Effect |
 | --- | --- |
-| Start / repair | Restarts frontend/engine; starts watcher if shortcut is enabled |
-| Stop server | Stops hosting and observer now; does not turn off boot enablement |
+| Start / repair | Starts background recovery, restarts frontend/engine and starts watcher if shortcut is enabled |
+| Stop server | Stops recovery, hosting and observer now; does not turn off boot enablement |
 | WatchFree opens Stremio | Persists shortcut choice; off stops/disables watcher, on starts hosting and watcher |
-| Start server when this PC turns on | Enables/disables user units and enables lingering when turning on |
+| Start server when this PC turns on | Enables/disables recovery and hosting user units and enables lingering when turning on |
 | Force launch Stremio on TV | Starts hosting if needed, switches from HDMI to SmartCast when necessary, then opens Stremio; TV must be on |
 | Close window | Leaves the current service state unchanged |
 
@@ -346,10 +349,31 @@ build command in step 4, then exit and reopen Stremio on the TV. Updating only
 the desktop Python code will not update the TV player. Local tests passed;
 live TV playback of this new subtitle-default behavior is not yet verified.
 
-### Update the TV IP address
+### Automatic address recovery and manual fallback
 
-If the TV gets a new address, open **Network**, enter the IPv4 address shown in
-the TV's network settings in the four number boxes, and choose **Save TV IP
+While hosting is on, the background service checks the saved TV address, listens
+for SSDP responses and checks the local neighbor table. If needed, it checks at
+most 512 addresses on directly connected IPv4 subnets of /23 or smaller, with
+12 concurrent certificate checks and short timeouts. Advertisement and neighbor
+addresses are only hints: the saved TV TLS certificate must match before any
+pairing credential is used. A different certificate is never accepted automatically.
+The worker does not turn the TV on or navigate its screen. It retries after
+temporary network failure or an off TV, with a backoff up to 30 seconds between
+passes. On larger subnets or networks that block discovery, enter the TV address
+manually. SSDP responses from this TV and live recovery after DHCP changes have
+not yet been verified.
+
+The PC address is selected from the local route to the verified TV, including
+systems with both Ethernet and Wi-Fi. Address changes update service bindings,
+the engine access list and allowed frontend origin, then restart only the running
+hosting components. The desktop shows waiting for network, looking for paired TV,
+ready, or needs attention. **Ready** means the certificate and both HTTP endpoints
+were checked; it does not prove the TV has displayed or played Stremio.
+
+Manual controls remain available. If automatic discovery cannot find the paired
+TV, open **Network** and enter the IPv4 address shown in its network settings.
+
+Use the four number boxes and choose **Save TV IP
 address**. Each box accepts 0–255. Tab or a period moves to the next box. Keep
 the TV on.
 The app checks that it is your paired TV, then updates the saved address and
@@ -369,6 +393,15 @@ add-ons. After a PC address change, open Stremio normally. The TV restores
 missing add-ons from that copy and remembers intentional removals. Keep the
 `.private/` directory when moving the server to another computer. Signed-in
 Stremio profiles continue to use their account’s add-on settings.
+
+The prepared TV app also saves a narrow set of guest interface and playback
+preferences privately on the PC, including language, subtitle appearance,
+audio and autoplay choices. A new frontend origin restores these before it can
+replace the backup with defaults. Server selection is handled separately. The
+old origin must load this updated TV app once to make its first preference
+backup before a later address change; preferences from a browser origin that
+was never backed up cannot be reconstructed. Signed-in profiles and unrelated
+browser-local state are not migrated by this guest backup.
 
 These operations open the TV's add-ons screen and leave current playback.
 The TV must be on and paired. Installation/removal is reported successful only
@@ -397,7 +430,7 @@ equivalent, after enabling the WatchFree configuration above:
 
 ```bash
 loginctl enable-linger "$USER"
-systemctl --user enable vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
+systemctl --user enable vizio-stremio-recovery.service vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
 ```
 
 Lingering allows the user services to start before desktop login. If your
@@ -405,7 +438,8 @@ distribution requires administrator authorization for lingering, complete its
 normal authorization flow. Make sure the network itself autoconnects before
 login. With NetworkManager, use the connection editor to enable automatic
 connection and availability for all users; a user-session-only Wi-Fi secret may
-prevent before-login connectivity. DHCP reservations must remain stable.
+prevent before-login connectivity. If Wi-Fi requires a desktop login to connect,
+the recovery worker cannot make this setup available before login.
 
 For a desktop-independent sleep/idle blocker:
 
@@ -452,15 +486,15 @@ showing units as enabled is not an end-to-end reboot test.
 | Bandwidth graph zero/unavailable | Services and real transfer active; cgroup-v2 available; `ss` installed and allowed to expose same-user socket ownership |
 | Old floating Home still visible | Exit Stremio, then reopen it so the new JavaScript loads; rebuilding does not alter an already-running TV page |
 | Certificate changed | Confirm TV/address and inspect identity; do not disable certificate comparison |
-| Before-login startup fails | Check lingering, enabled units, network autoconnect and stable addresses |
+| Before-login startup fails | Check lingering, enabled recovery/host units, and network autoconnect; read the private recovery status and service logs locally |
 | GTK import fails | Use `/usr/bin/python3` with distro PyGObject/Cairo, not an unrelated virtualenv |
 | Preparation script stops | Verify exact upstream commit and pinned dependencies; inspect the mismatch instead of removing its checks |
 
 Useful local checks:
 
 ```bash
-systemctl --user is-active vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
-systemctl --user is-enabled vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
+systemctl --user is-active vizio-stremio-recovery.service vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
+systemctl --user is-enabled vizio-stremio-recovery.service vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
 loginctl show-user "$USER" -p Linger
 python3 -m unittest discover -s tests -v
 ```
@@ -481,20 +515,39 @@ also serves as your PC monitor.
 
 ### If addresses change
 
-For a TV address change, use **Network → Save TV IP address** in the desktop app.
-A replacement TV requires its own deliberate certificate recording and PIN pairing;
-this setting only accepts the already-paired TV.
+The recovery worker checks the saved TV certificate, determines the PC address
+used to reach it, and updates both addresses in one transaction when necessary.
+It does not launch Stremio simply because an address changed. Once the worker
+reports **ready**, leave the current TV app and press WatchFree normally. Check
+the actual TV display and playback; an accepted launch is not visual proof.
 
-For a PC address change, open **Network → Auto-detect PC server address** in
-Stremio TV. The panel shows the configured IPv4 address and detects the one
-your computer uses to reach the saved TV address. If it changes, the panel
-updates the page host, streaming engine and shortcut together. Running services
-restart briefly. A stopped server stays stopped. Reopen Stremio on the TV and
-accept the new streaming-server address if prompted.
+If it reports **looking for paired TV**, allow the TV to finish connecting to
+the network. If discovery stays unsuccessful, use **Network → Save TV IP address**.
+A replacement TV requires its own deliberate certificate recording and PIN pairing.
+For an unusual PC route, **Network → Auto-detect PC server address** remains a
+manual fallback after the saved TV address is correct. It updates the page host,
+streaming engine and shortcut together. Running services may restart briefly;
+a stopped server stays stopped. Reopen Stremio on the TV to load the new origin.
 
 To check the computer’s address yourself on Linux, run `ip route get TV_IP`,
 replacing `TV_IP` with the TV address shown in the panel. The number after
 `src` is the computer’s IPv4 address on that connection.
+
+Recovery writes a private backup in `.private/network-recovery-backup-<id>/`
+before changing files. An interrupted transaction is restored on the next worker
+pass. To deliberately restore a committed address change, stop recovery and
+hosting first, then use the exact backup directory name shown locally:
+
+```bash
+systemctl --user stop vizio-stremio-recovery.service vizio-stremio-watch.service vizio-stremio-lab.service vizio-stremio-engine.service
+python3 scripts/network_recovery.py --rollback network-recovery-backup-REPLACE_WITH_EXACT_ID
+systemctl --user daemon-reload
+```
+
+The rollback leaves hosting stopped. Start it from the desktop panel only after
+checking the restored addresses and the network. Do not upload the backup; it
+may include private TV state. Rolling back the source update itself also requires
+restoring the prior source version and prior generated user-service files.
 
 ## Updates and removal
 
@@ -508,10 +561,17 @@ to load changed JavaScript. Reprepare the engine only if its adaptation or
 addresses changed. Moving the project requires regenerating service files and
 the desktop shortcut.
 
+When upgrading an existing installation to the recovery service, regenerate
+and install its user unit with the currently configured PC address, run
+`systemctl --user daemon-reload`, and enable `vizio-stremio-recovery.service`
+if boot startup is already enabled. Schedule the frontend rebuild and reopening
+the TV app when playback can be interrupted. The first updated launch on the
+old origin creates the guest preference backup used after later address changes.
+
 To stop and disable automatic hosting:
 
 ```bash
-systemctl --user disable --now vizio-stremio-watch.service vizio-stremio-lab.service vizio-stremio-engine.service
+systemctl --user disable --now vizio-stremio-recovery.service vizio-stremio-watch.service vizio-stremio-lab.service vizio-stremio-engine.service
 ```
 
 Restore power settings first if you used `server_awake.py apply`; otherwise

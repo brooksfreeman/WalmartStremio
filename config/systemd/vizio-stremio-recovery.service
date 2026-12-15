@@ -1,0 +1,16 @@
+[Unit]
+Description=Owner TV Stremio network recovery
+StartLimitIntervalSec=0
+Before=vizio-stremio-lab.service vizio-stremio-engine.service vizio-stremio-watch.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 "/path/to/WalmartStremio/scripts/service_entry.py" recovery
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target
